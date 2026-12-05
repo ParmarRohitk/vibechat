@@ -16,6 +16,8 @@ VibeChat is a Next.js App Router chat application built with TypeScript, Postgre
    npm install
    ```
 
+   The `postinstall` script generates Prisma Client during deployment as well as local installs; it does not connect to PostgreSQL.
+
 2. Copy `.env.example` to `.env` and set `DATABASE_URL`, `AUTH_SECRET`, and `AUTH_URL`. For serverless hosting, use a pooled PostgreSQL URL for `DATABASE_URL`; set `DIRECT_URL` to the direct connection string if your provider's pooler does not support migrations. Generate a secret with:
 
    ```sh
