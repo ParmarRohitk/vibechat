@@ -86,7 +86,7 @@ Apply migrations before starting a new deployment. Back up production data befor
 1. Import the repository and keep the standard Next.js build command (`npm run build`).
 2. Add all production variables from `.env.example` in Project Settings.
 3. Before deploying a schema change, run `npm run db:deploy` against the production `DATABASE_URL` (or configure a protected pre-deploy step). Do not use `db:migrate` in production.
-4. Add `https://YOUR_DOMAIN/api/auth/callback/google` to the Google OAuth client and set `AUTH_URL` to `https://YOUR_DOMAIN`.
+4. Set `AUTH_URL` to `https://vibechat.prkdesign.site` in Vercel. Add `https://vibechat.prkdesign.site/api/auth/callback/google` to the Google OAuth client's authorized redirect URIs.
 
 ### Netlify
 
