@@ -10,6 +10,7 @@ type Props = {
   onEvent: (event: string, payload: Record<string, unknown>) => void;
   onOnlineChange: Dispatch<SetStateAction<string[]>>;
   onNotification: () => void;
+  onRequestChange: () => void;
 };
 
 const events = [
@@ -29,6 +30,7 @@ export default function RealtimeBridge({
   onEvent,
   onOnlineChange,
   onNotification,
+  onRequestChange,
 }: Props) {
   useEffect(() => {
     const key = process.env.NEXT_PUBLIC_PUSHER_KEY;
@@ -66,6 +68,8 @@ export default function RealtimeBridge({
 
     const notifications = pusher.subscribe(`private-user-${userId}`);
     notifications.bind("notification:new", onNotification);
+    notifications.bind("request:new", onRequestChange);
+    notifications.bind("request:updated", onRequestChange);
 
     return () => {
       if (conversation) {
@@ -82,7 +86,7 @@ export default function RealtimeBridge({
       pusher.disconnect();
       onOnlineChange([]);
     };
-  }, [conversationId, onEvent, onNotification, onOnlineChange, userId]);
+  }, [conversationId, onEvent, onNotification, onOnlineChange, onRequestChange, userId]);
 
   return null;
 }

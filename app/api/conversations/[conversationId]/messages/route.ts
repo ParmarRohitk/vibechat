@@ -1,6 +1,6 @@
 import { HeadObjectCommand } from "@aws-sdk/client-s3";
 import { auth } from "@/lib/auth";
-import { isBlockedBetween, isConversationMember } from "@/lib/conversations";
+import { getConversationMembership, isBlockedBetween } from "@/lib/conversations";
 import { errorResponse } from "@/lib/http";
 import { prisma } from "@/lib/prisma";
 import { conversationChannel, getPusher } from "@/lib/realtime";
@@ -28,8 +28,12 @@ export async function GET(request: Request, { params }: RouteContext) {
   const session = await auth();
   if (!session?.user?.id) return errorResponse("Sign in required.", 401);
   const { conversationId } = await params;
-  if (!(await isConversationMember(conversationId, session.user.id))) {
+  const membership = await getConversationMembership(conversationId, session.user.id);
+  if (!membership) {
     return errorResponse("Conversation not found.", 404);
+  }
+  if (membership.conversation.status !== "ACCEPTED") {
+    return Response.json({ messages: [], hasMore: false, status: membership.conversation.status });
   }
 
   const url = new URL(request.url);
@@ -93,8 +97,12 @@ export async function POST(request: Request, { params }: RouteContext) {
   if (!(await checkRateLimit(`message:${session.user.id}`, 60, 60 * 1000))) {
     return errorResponse("You're sending messages too quickly. Try again in a minute.", 429);
   }
-  if (!(await isConversationMember(conversationId, session.user.id))) {
+  const membership = await getConversationMembership(conversationId, session.user.id);
+  if (!membership) {
     return errorResponse("Conversation not found.", 404);
+  }
+  if (membership.conversation.status !== "ACCEPTED") {
+    return errorResponse("This chat request must be approved before sending messages.", 403);
   }
   const members = await prisma.conversationMember.findMany({
     where: { conversationId },
@@ -135,8 +143,8 @@ export async function POST(request: Request, { params }: RouteContext) {
     }
   }
 
-  const { message, notification } = await prisma.$transaction(async (transaction) => {
-    const message = await transaction.message.create({
+  const { messageId, notification } = await prisma.$transaction(async (transaction) => {
+    const created = await transaction.message.create({
       data: {
         conversationId,
         senderId: session.user.id,
@@ -152,25 +160,29 @@ export async function POST(request: Request, { params }: RouteContext) {
           })),
         },
       },
-      include: {
-        sender: { select: { id: true, name: true, image: true } },
-        replyTo: { select: { id: true, body: true, sender: { select: { name: true } } } },
-        attachments: { select: { id: true, fileName: true, contentType: true, size: true } },
-        reactions: { select: { id: true, emoji: true, userId: true } },
-        receipts: { select: { userId: true, deliveredAt: true, readAt: true } },
-      },
+      select: { id: true },
     });
     const notification = await transaction.notification.create({
       data: {
         recipientId: recipient.userId,
         actorId: session.user.id,
         type: "message",
-        payload: { conversationId, messageId: message.id },
+        payload: { conversationId, messageId: created.id },
       },
       select: { id: true, type: true, payload: true, createdAt: true },
     });
     await transaction.conversation.update({ where: { id: conversationId }, data: { updatedAt: new Date() } });
-    return { message, notification };
+    return { messageId: created.id, notification };
+  });
+  const message = await prisma.message.findUniqueOrThrow({
+    where: { id: messageId },
+    include: {
+      sender: { select: { id: true, name: true, image: true } },
+      replyTo: { select: { id: true, body: true, sender: { select: { name: true } } } },
+      attachments: { select: { id: true, fileName: true, contentType: true, size: true } },
+      reactions: { select: { id: true, emoji: true, userId: true } },
+      receipts: { select: { userId: true, deliveredAt: true, readAt: true } },
+    },
   });
   try {
     const realtime = getPusher();

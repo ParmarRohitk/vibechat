@@ -6,9 +6,11 @@ import { prisma } from "@/lib/prisma";
 import { getAuthBaseUrl, sendAccountEmail } from "@/lib/email";
 import { errorResponse, getClientAddress } from "@/lib/http";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { usernameSchema } from "@/lib/username";
 
 const registrationSchema = z.object({
   name: z.string().trim().min(2).max(60),
+  username: usernameSchema,
   email: z.string().trim().email().max(254),
   password: z.string().min(10).max(128),
 });
@@ -36,8 +38,13 @@ export async function POST(request: Request) {
   }
 
   const email = parsed.data.email.toLowerCase();
-  const existingUser = await prisma.user.findUnique({ where: { email } });
+  const username = parsed.data.username;
+  const [existingUser, existingUsername] = await Promise.all([
+    prisma.user.findUnique({ where: { email }, select: { id: true } }),
+    prisma.user.findUnique({ where: { username }, select: { id: true } }),
+  ]);
   if (existingUser) return errorResponse("An account with this email already exists.", 409);
+  if (existingUsername) return errorResponse("That username is already taken.", 409);
 
   const token = randomBytes(32).toString("base64url");
   const tokenHash = createHash("sha256").update(token).digest("hex");
@@ -47,6 +54,7 @@ export async function POST(request: Request) {
     const user = await prisma.user.create({
       data: {
         name: parsed.data.name,
+        username,
         email,
         passwordHash: await hash(parsed.data.password, 12),
       },
@@ -54,6 +62,10 @@ export async function POST(request: Request) {
     userId = user.id;
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      const targets = Array.isArray(error.meta?.target) ? error.meta.target : [];
+      if (targets.includes("username")) {
+        return errorResponse("That username is already taken.", 409);
+      }
       return errorResponse("An account with this email already exists.", 409);
     }
     throw error;

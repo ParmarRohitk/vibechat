@@ -29,7 +29,17 @@ import { ChangeEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useMemo,
 
 const RealtimeBridge = dynamic(() => import("./realtime-bridge"), { ssr: false });
 
-type User = { id: string; name: string | null; email?: string | null; image?: string | null; lastSeenAt?: string | null };
+type User = {
+  id: string;
+  name: string | null;
+  username?: string | null;
+  email?: string | null;
+  image?: string | null;
+  lastSeenAt?: string | null;
+  conversationId?: string | null;
+  status?: "PENDING" | "ACCEPTED" | "DECLINED" | null;
+  requestedById?: string | null;
+};
 type Attachment = { id: string; fileName: string; contentType: string; size: number };
 type Reaction = { id: string; emoji: string; userId: string };
 type Receipt = { userId: string; deliveredAt: string | null; readAt: string | null };
@@ -49,6 +59,8 @@ type Message = {
 };
 type Conversation = {
   id: string;
+  status: "PENDING" | "ACCEPTED" | "DECLINED";
+  requestedById: string | null;
   updatedAt: string;
   member: User | null;
   lastMessage: { id: string; body: string; senderId: string; senderName: string | null; createdAt: string; attachments: { id: string; fileName: string }[] } | null;
@@ -59,12 +71,12 @@ type Conversation = {
 type NotificationItem = {
   id: string;
   type: string;
-  payload: { conversationId?: string };
+  payload: { conversationId?: string; username?: string };
   createdAt: string;
   readAt: string | null;
   actor: { name: string | null; image: string | null } | null;
 };
-type Props = { user: { id: string; name: string; email: string; image: string | null } };
+type Props = { user: { id: string; name: string; username: string | null; email: string; image: string | null } };
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
@@ -118,6 +130,8 @@ export function ChatShell({ user: initialUser }: Props) {
   const [modal, setModal] = useState<"new" | "profile" | "notifications" | null>(null);
   const [newQuery, setNewQuery] = useState("");
   const [users, setUsers] = useState<User[]>([]);
+  const [searchingUsers, setSearchingUsers] = useState(false);
+  const [sendingRequestTo, setSendingRequestTo] = useState("");
   const [reply, setReply] = useState<Message | null>(null);
   const [editing, setEditing] = useState("");
   const [editDraft, setEditDraft] = useState("");
@@ -130,16 +144,41 @@ export function ChatShell({ user: initialUser }: Props) {
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [profileName, setProfileName] = useState(initialUser.name);
+  const [profileUsername, setProfileUsername] = useState(initialUser.username ?? "");
   const [profileBio, setProfileBio] = useState("");
   const [profileBusy, setProfileBusy] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<"chats" | "requests">("chats");
+  const [requestBusyId, setRequestBusyId] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
   const messageScrollRef = useRef<HTMLDivElement>(null);
   const preserveScroll = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const acceptedConversations = useMemo(
+    () => conversations.filter((conversation) => conversation.status === "ACCEPTED"),
+    [conversations],
+  );
+  const requestConversations = useMemo(
+    () =>
+      conversations.filter(
+        (conversation) =>
+          conversation.status === "PENDING" ||
+          (conversation.status === "DECLINED" && conversation.requestedById === user.id),
+      ),
+    [conversations, user.id],
+  );
+  const incomingRequestCount = useMemo(
+    () =>
+      conversations.filter(
+        (conversation) => conversation.status === "PENDING" && conversation.requestedById !== user.id,
+      ).length,
+    [conversations, user.id],
+  );
+  const visibleSidebarItems = sidebarTab === "chats" ? acceptedConversations : requestConversations;
   const active = conversations.find((conversation) => conversation.id === activeId) ?? null;
   const partner = active?.member ?? null;
-  const loadingMessages = Boolean(activeId && messagesConversationId !== activeId);
+  const activeApproved = active?.status === "ACCEPTED";
+  const loadingMessages = Boolean(activeId && activeApproved && messagesConversationId !== activeId);
 
   const refreshConversations = useCallback(async (query = "") => {
     const data = await requestJson<{ conversations: Conversation[] }>(
@@ -149,7 +188,9 @@ export function ChatShell({ user: initialUser }: Props) {
     setActiveId((current) =>
       current && data.conversations.some((conversation) => conversation.id === current)
         ? current
-        : data.conversations[0]?.id ?? "",
+        : data.conversations.find((conversation) => conversation.status === "ACCEPTED")?.id ??
+          data.conversations[0]?.id ??
+          "",
     );
   }, []);
 
@@ -160,7 +201,11 @@ export function ChatShell({ user: initialUser }: Props) {
       .then(({ conversations: loaded }) => {
         if (!activeEffect) return;
         setConversations(loaded);
-        setActiveId(loaded[0]?.id ?? "");
+        setActiveId(
+          loaded.find((conversation) => conversation.status === "ACCEPTED")?.id ??
+            loaded[0]?.id ??
+            "",
+        );
       })
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load conversations."))
       .finally(() => activeEffect && setLoadingChats(false));
@@ -174,7 +219,7 @@ export function ChatShell({ user: initialUser }: Props) {
   }, []);
 
   useEffect(() => {
-    if (!activeId) return;
+    if (!activeId || !activeApproved) return;
     let cancelled = false;
     requestJson<{ messages: Message[]; hasMore: boolean }>(`/api/conversations/${activeId}/messages`)
       .then(({ messages: loaded, hasMore }) => {
@@ -197,7 +242,7 @@ export function ChatShell({ user: initialUser }: Props) {
         });
       });
     return () => { cancelled = true; };
-  }, [activeId]);
+  }, [activeApproved, activeId]);
 
   useEffect(() => {
     if (preserveScroll.current) {
@@ -208,13 +253,26 @@ export function ChatShell({ user: initialUser }: Props) {
   }, [messages, typing, activeId]);
 
   useEffect(() => {
-    if (!newQuery.trim()) return;
+    const cleaned = newQuery.trim().replace(/^@+/, "");
+    if (cleaned.length < 3) return;
+    let cancelled = false;
     const timer = setTimeout(() => {
+      setSearchingUsers(true);
       requestJson<{ users: User[] }>(`/api/users/search?q=${encodeURIComponent(newQuery)}`)
-        .then(({ users: results }) => setUsers(results))
-        .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "User search failed."));
+        .then(({ users: results }) => {
+          if (!cancelled) setUsers(results);
+        })
+        .catch((cause: unknown) => {
+          if (!cancelled) setError(cause instanceof Error ? cause.message : "User search failed.");
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingUsers(false);
+        });
     }, 250);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [newQuery]);
 
   const messageSearchKey = `${activeId}:${messageSearch.trim().toLowerCase()}`;
@@ -304,18 +362,23 @@ export function ChatShell({ user: initialUser }: Props) {
     void refreshConversations();
   }, [refreshConversations]);
 
+  const handleRequestChange = useCallback(() => {
+    void refreshConversations();
+  }, [refreshConversations]);
+
   const filteredMessages = useMemo(() => {
+    if (!activeApproved) return [];
     if (messageSearch.trim()) {
       return searchResults?.key === messageSearchKey ? searchResults.messages : [];
     }
     const currentMessages = messagesConversationId === activeId ? messages : [];
     return currentMessages;
-  }, [activeId, messageSearch, messageSearchKey, messages, messagesConversationId, searchResults]);
-  const searchingMessages = Boolean(messageSearch.trim() && searchResults?.key !== messageSearchKey);
+  }, [activeApproved, activeId, messageSearch, messageSearchKey, messages, messagesConversationId, searchResults]);
+  const searchingMessages = Boolean(activeApproved && messageSearch.trim() && searchResults?.key !== messageSearchKey);
 
   async function sendMessage(event?: FormEvent) {
     event?.preventDefault();
-    if (!activeId || active?.blockedByMe || active?.blockedMe || sending || (!draft.trim() && !pendingFiles.length)) return;
+    if (!activeId || !activeApproved || active?.blockedByMe || active?.blockedMe || sending || (!draft.trim() && !pendingFiles.length)) return;
     setSending(true);
     setError("");
     try {
@@ -416,19 +479,61 @@ export function ChatShell({ user: initialUser }: Props) {
     setTimeout(() => setToast(""), 3000);
   }
 
-  async function startConversation(email: string) {
+  async function startConversation(username: string) {
+    setSendingRequestTo(username);
+    setError("");
     try {
-      const result = await requestJson<{ id: string }>("/api/conversations", {
+      const result = await requestJson<{ id: string; status: "PENDING" | "ACCEPTED" | "DECLINED"; requestedById: string | null }>("/api/conversations", {
         method: "POST",
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ username }),
       });
       await refreshConversations();
       setActiveId(result.id);
+      setSidebarTab(result.status === "ACCEPTED" ? "chats" : "requests");
       setMobileChat(true);
       setModal(null);
       setNewQuery("");
+      setUsers([]);
+      if (result.status === "PENDING") {
+        showToast(
+          result.requestedById === user.id
+            ? `Message request sent to @${username}.`
+            : `@${username} already sent you a request.`,
+        );
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not start this conversation.");
+      setError(cause instanceof Error ? cause.message : "Could not send chat request.");
+    } finally {
+      setSendingRequestTo("");
+    }
+  }
+
+  async function respondToRequest(conversationId: string, action: "accept" | "decline" | "cancel") {
+    setRequestBusyId(conversationId);
+    setError("");
+    try {
+      await requestJson<{ status: string }>(`/api/conversations/${conversationId}/request`, {
+        method: "POST",
+        body: JSON.stringify({ action }),
+      });
+      if (action === "cancel" && activeId === conversationId) {
+        setActiveId("");
+        setMobileChat(false);
+      }
+      await refreshConversations();
+      if (action === "accept") {
+        setSidebarTab("chats");
+        setActiveId(conversationId);
+        showToast("Request approved. You can now send messages.");
+      } else if (action === "decline") {
+        showToast("Message request declined.");
+      } else {
+        showToast("Message request cancelled.");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update chat request.");
+    } finally {
+      setRequestBusyId("");
     }
   }
 
@@ -442,7 +547,7 @@ export function ChatShell({ user: initialUser }: Props) {
   }
 
   async function sendTyping(typingNow: boolean) {
-    if (!activeId) return;
+    if (!activeId || !activeApproved) return;
     try {
       await fetch(`/api/conversations/${activeId}/typing`, {
         method: "POST",
@@ -507,12 +612,24 @@ export function ChatShell({ user: initialUser }: Props) {
   async function saveProfile(event: FormEvent) {
     event.preventDefault();
     setProfileBusy(true);
+    setError("");
     try {
-      const result = await requestJson<{ user: { name: string; image: string | null } }>("/api/profile", {
+      const result = await requestJson<{ user: { name: string; username: string | null; image: string | null } }>("/api/profile", {
         method: "PATCH",
-        body: JSON.stringify({ name: profileName, bio: profileBio, image: user.image }),
+        body: JSON.stringify({
+          name: profileName,
+          ...(profileUsername.trim() ? { username: profileUsername } : {}),
+          bio: profileBio,
+          image: user.image,
+        }),
       });
-      setUser((current) => ({ ...current, name: result.user.name, image: result.user.image }));
+      setUser((current) => ({
+        ...current,
+        name: result.user.name,
+        username: result.user.username,
+        image: result.user.image,
+      }));
+      setProfileUsername(result.user.username ?? "");
       showToast("Your profile is up to date.");
       setModal(null);
     } catch (cause) {
@@ -588,25 +705,112 @@ export function ChatShell({ user: initialUser }: Props) {
         </div>
         <div className="profile-strip">
           <Avatar name={user.name} image={user.image} />
-          <div className="profile-strip-copy"><strong>{user.name}</strong><span>My account</span></div>
+          <div className="profile-strip-copy">
+            <strong>{user.name}</strong>
+            <span>{user.username ? `@${user.username}` : "Set a username"}</span>
+          </div>
           <button className="icon-button subtle" aria-label="Profile settings" onClick={() => {
             setProfileName(user.name);
+            setProfileUsername(user.username ?? "");
             setModal("profile");
-            void requestJson<{ user: { bio: string | null } }>("/api/profile")
-              .then(({ user: profile }) => setProfileBio(profile.bio ?? ""))
+            void requestJson<{ user: { bio: string | null; username: string | null } }>("/api/profile")
+              .then(({ user: profile }) => {
+                setProfileBio(profile.bio ?? "");
+                setProfileUsername(profile.username ?? "");
+              })
               .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load your profile."));
           }}><Settings size={17} /></button>
         </div>
-        <div className="conversations-heading"><div><span className="section-eyebrow">YOUR SPACE</span><h2>Messages <span>{conversations.length || ""}</span></h2></div><button className="new-chat-button" onClick={() => setModal("new")} aria-label="Start a conversation"><Plus size={19} /></button></div>
-        <div className="conversation-search"><Search size={16} /><input placeholder="Find a conversation" value={search} onChange={(event) => void searchConversations(event.target.value)} /><kbd>⌘ K</kbd></div>
+        {!user.username ? (
+          <button
+            type="button"
+            className="username-banner"
+            onClick={() => {
+              setProfileName(user.name);
+              setProfileUsername("");
+              setModal("profile");
+            }}
+          >
+            <span>Choose your unique <strong>@username</strong> to send &amp; receive requests</span>
+            <ArrowRight size={14} />
+          </button>
+        ) : null}
+        <div className="conversations-heading">
+          <div>
+            <span className="section-eyebrow">YOUR SPACE</span>
+            <h2>{sidebarTab === "chats" ? "Messages" : "Requests"} <span>{visibleSidebarItems.length || ""}</span></h2>
+          </div>
+          <button className="new-chat-button" onClick={() => setModal("new")} aria-label="Send chat request"><Plus size={19} /></button>
+        </div>
+        <div className="sidebar-tabs" role="tablist" aria-label="Conversation views">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarTab === "chats"}
+            className={`sidebar-tab${sidebarTab === "chats" ? " sidebar-tab-active" : ""}`}
+            onClick={() => setSidebarTab("chats")}
+          >
+            Chats <span>{acceptedConversations.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarTab === "requests"}
+            className={`sidebar-tab${sidebarTab === "requests" ? " sidebar-tab-active" : ""}`}
+            onClick={() => setSidebarTab("requests")}
+          >
+            Requests {incomingRequestCount > 0 ? <em className="tab-badge">{incomingRequestCount}</em> : <span>{requestConversations.length}</span>}
+          </button>
+        </div>
+        <div className="conversation-search"><Search size={16} /><input placeholder="Filter by name or @username" value={search} onChange={(event) => void searchConversations(event.target.value)} /><kbd>⌘ K</kbd></div>
         <div className="conversation-list">
-          {loadingChats ? <div className="conversation-skeletons">{[1, 2, 3, 4].map((item) => <div className="skeleton-row" key={item}><i /><span><b /><b /></span></div>)}</div> : conversations.length ? conversations.map((conversation) => (
-            <button key={conversation.id} className={`conversation-row${conversation.id === activeId ? " conversation-active" : ""}`} onClick={() => { setActiveId(conversation.id); setMobileChat(true); setMessageSearch(""); }}>
-              <span className="avatar-wrap"><Avatar name={conversation.member?.name} image={conversation.member?.image} /><i className={`presence-dot${conversation.member && online.includes(conversation.member.id) ? " is-online" : ""}`} /></span>
-              <span className="conversation-copy"><span className="conversation-name-line"><strong>{conversation.member?.name ?? "Conversation"}</strong><time>{conversation.lastMessage ? formatTime(conversation.lastMessage.createdAt) : ""}</time></span><span className="conversation-preview">{conversation.lastMessage?.body || (conversation.lastMessage?.attachments.length ? "Shared a file" : "Start the conversation")}</span></span>
-              {conversation.unreadCount > 0 ? <span className="unread-pill">{conversation.unreadCount}</span> : null}
-            </button>
-          )) : <div className="empty-sidebar"><span className="empty-icon"><MessageCircle size={19} /></span><strong>{search ? "No matches" : "It's quiet in here"}</strong><p>{search ? "Try another name." : "Start a conversation with someone you know."}</p>{!search ? <button onClick={() => setModal("new")}>Find someone <ArrowUp size={14} /></button> : null}</div>}
+          {loadingChats ? <div className="conversation-skeletons">{[1, 2, 3, 4].map((item) => <div className="skeleton-row" key={item}><i /><span><b /><b /></span></div>)}</div> : visibleSidebarItems.length ? visibleSidebarItems.map((conversation) => {
+            const isIncomingRequest = conversation.status === "PENDING" && conversation.requestedById !== user.id;
+            const isOutgoingRequest = conversation.status === "PENDING" && conversation.requestedById === user.id;
+            const previewText =
+              conversation.status === "ACCEPTED"
+                ? conversation.lastMessage?.body || (conversation.lastMessage?.attachments.length ? "Shared a file" : "Start the conversation")
+                : isIncomingRequest
+                  ? `@${conversation.member?.username ?? "user"} wants to chat`
+                  : isOutgoingRequest
+                    ? "Waiting for approval"
+                    : "Request declined";
+            return (
+              <div key={conversation.id} className={`conversation-row-wrap${conversation.id === activeId ? " conversation-active" : ""}`}>
+                <button className="conversation-row" onClick={() => { setActiveId(conversation.id); setMobileChat(true); setMessageSearch(""); }}>
+                  <span className="avatar-wrap"><Avatar name={conversation.member?.name} image={conversation.member?.image} />{conversation.status === "ACCEPTED" ? <i className={`presence-dot${conversation.member && online.includes(conversation.member.id) ? " is-online" : ""}`} /> : null}</span>
+                  <span className="conversation-copy">
+                    <span className="conversation-name-line">
+                      <strong>{conversation.member?.name ?? "Conversation"}{conversation.member?.username ? ` (@${conversation.member.username})` : ""}</strong>
+                      <time>{conversation.lastMessage ? formatTime(conversation.lastMessage.createdAt) : ""}</time>
+                    </span>
+                    <span className="conversation-preview">{previewText}</span>
+                  </span>
+                  {conversation.status === "ACCEPTED" && conversation.unreadCount > 0 ? <span className="unread-pill">{conversation.unreadCount}</span> : null}
+                </button>
+                {isIncomingRequest ? (
+                  <div className="request-inline-actions">
+                    <button
+                      type="button"
+                      className="request-approve-btn"
+                      disabled={requestBusyId === conversation.id}
+                      onClick={() => void respondToRequest(conversation.id, "accept")}
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      className="request-decline-btn"
+                      disabled={requestBusyId === conversation.id}
+                      onClick={() => void respondToRequest(conversation.id, "decline")}
+                    >
+                      Decline
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            );
+          }) : <div className="empty-sidebar"><span className="empty-icon"><MessageCircle size={19} /></span><strong>{search ? "No matches" : sidebarTab === "requests" ? "No message requests" : "It's quiet in here"}</strong><p>{search ? "Try another name or username." : sidebarTab === "requests" ? "Send a request using someone's exact @username." : "Send a request by exact username to start chatting."}</p>{!search ? <button onClick={() => setModal("new")}>Find by username <ArrowUp size={14} /></button> : null}</div>}
         </div>
         <div className="sidebar-bottom">
           <div className="sidebar-tip"><span>✦</span><p><strong>A little kindness goes a long way.</strong><br />Make this a good corner of the internet.</p></div>
@@ -619,12 +823,100 @@ export function ChatShell({ user: initialUser }: Props) {
           <header className="chat-header">
             <button className="icon-button back-mobile" onClick={() => setMobileChat(false)} aria-label="Back to conversations"><ArrowLeft size={19} /></button>
             <Avatar name={partner.name} image={partner.image} />
-            <div className="chat-header-info"><strong>{partner.name}</strong><span className={online.includes(partner.id) ? "online-label" : ""}>{online.includes(partner.id) ? "online now" : "A conversation with your person"}</span></div>
+            <div className="chat-header-info">
+              <strong>{partner.name}{partner.username ? ` · @${partner.username}` : ""}</strong>
+              <span className={activeApproved && online.includes(partner.id) ? "online-label" : ""}>
+                {!activeApproved
+                  ? active.status === "PENDING"
+                    ? active.requestedById === user.id
+                      ? "Waiting for request approval"
+                      : "Pending your approval"
+                    : "Request declined"
+                  : online.includes(partner.id)
+                    ? "online now"
+                    : "A conversation with your person"}
+              </span>
+            </div>
             <div className="chat-header-actions">
-              <label className="header-search"><Search size={17} /><input placeholder="Search in chat" value={messageSearch} onChange={(event) => setMessageSearch(event.target.value)} /></label>
+              {activeApproved ? <label className="header-search"><Search size={17} /><input placeholder="Search in chat" value={messageSearch} onChange={(event) => setMessageSearch(event.target.value)} /></label> : null}
               <div className="menu-anchor"><button className="icon-button" aria-label="Conversation options" onClick={() => setChatMenu((value) => !value)}><MoreHorizontal size={20} /></button>{chatMenu ? <div className="action-menu chat-action-menu"><button onClick={() => void toggleBlock()} disabled={active.blockedMe}>{active.blockedByMe ? "Unblock person" : active.blockedMe ? "This person blocked you" : "Block person"}</button><button className="danger-menu-item" onClick={() => void deleteConversation()}><Trash2 size={14} />Delete conversation</button></div> : null}</div>
             </div>
           </header>
+          {!activeApproved ? (
+            <div className="chat-content request-gate">
+              {error ? <div className="inline-error" role="alert"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div> : null}
+              <div className="request-gate-card">
+                <Avatar name={partner.name} image={partner.image} />
+                <span className="section-eyebrow">
+                  {active.status === "PENDING"
+                    ? active.requestedById === user.id
+                      ? "REQUEST SENT"
+                      : "MESSAGE REQUEST"
+                    : "REQUEST DECLINED"}
+                </span>
+                <h2>
+                  {active.status === "PENDING"
+                    ? active.requestedById === user.id
+                      ? `Waiting for ${partner.name ?? "them"} to approve`
+                      : `${partner.name ?? "Someone"} wants to connect`
+                    : "Request was declined"}
+                </h2>
+                <p>
+                  {active.status === "PENDING"
+                    ? active.requestedById === user.id
+                      ? `Your request to @${partner.username ?? "user"} is pending. You can send messages once they approve.`
+                      : `@${partner.username ?? "user"} matched your exact username and sent a message request. Approve to start chatting.`
+                    : `Your request to @${partner.username ?? "user"} was declined.`}
+                </p>
+                <div className="request-gate-actions">
+                  {active.status === "PENDING" && active.requestedById !== user.id ? (
+                    <>
+                      <button
+                        type="button"
+                        className="primary-button"
+                        disabled={requestBusyId === active.id}
+                        onClick={() => void respondToRequest(active.id, "accept")}
+                      >
+                        {requestBusyId === active.id ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />} Approve &amp; chat
+                      </button>
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={requestBusyId === active.id}
+                        onClick={() => void respondToRequest(active.id, "decline")}
+                      >
+                        Decline
+                      </button>
+                    </>
+                  ) : active.status === "PENDING" ? (
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={requestBusyId === active.id}
+                      onClick={() => void respondToRequest(active.id, "cancel")}
+                    >
+                      Cancel request
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="primary-button"
+                        disabled={!partner.username}
+                        onClick={() => partner.username && void startConversation(partner.username)}
+                      >
+                        Send request again
+                      </button>
+                      <button type="button" className="text-button" onClick={() => void deleteConversation()}>
+                        Remove
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+          <>
           <div className="chat-content">
             <div className="conversation-note"><span className="note-line" /><span><MessageCircle size={13} /> JUST BETWEEN YOU TWO</span><span className="note-line" /></div>
             {active.blockedByMe || active.blockedMe ? <div className="blocked-notice">{active.blockedByMe ? "You blocked this person." : "This person has blocked you."} {active.blockedByMe ? <button onClick={() => void toggleBlock()}>Unblock</button> : null}</div> : null}
@@ -681,30 +973,94 @@ export function ChatShell({ user: initialUser }: Props) {
             </form>
             <div className="composer-footnote">Press <kbd>Enter</kbd> to send <span>·</span> <kbd>Shift + Enter</kbd> for a new line</div>
           </div>
+          </>
+          )}
         </> : <div className="no-chat">
           <div className="no-chat-top"><MessageCircle size={18} /> good things happen here</div>
-          <div className="no-chat-center"><div className="no-chat-art"><span>✳</span><MessageCircle size={39} /></div><span className="section-eyebrow">A LITTLE SPACE FOR YOUR PEOPLE</span><h1>Your conversations,<br />all in one place.</h1><p>Choose someone from your list or start a fresh conversation. The good stuff starts with a hello.</p><button className="primary-button" onClick={() => setModal("new")}><Plus size={17} /> Start a conversation</button><div className="no-chat-caption"><span /> private by design <span /> made for real life <span /></div></div>
+          <div className="no-chat-center"><div className="no-chat-art"><span>✳</span><MessageCircle size={39} /></div><span className="section-eyebrow">A LITTLE SPACE FOR YOUR PEOPLE</span><h1>Your conversations,<br />all in one place.</h1><p>Choose someone from your list or send a request using their exact @username. Once approved, you can chat freely.</p><button className="primary-button" onClick={() => setModal("new")}><Plus size={17} /> Send a chat request</button><div className="no-chat-caption"><span /> private by design <span /> made for real life <span /></div></div>
           <div className="no-chat-bottom"><span>VibeChat</span><span>A quieter corner of the internet.</span></div>
         </div>}
       </section>
 
       {modal ? <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setModal(null)}>
-        <section className="modal-card" role="dialog" aria-modal="true" aria-label={modal === "new" ? "New conversation" : modal === "profile" ? "Profile settings" : "Notifications"}>
-          <div className="modal-heading"><div><span className="section-eyebrow">{modal === "new" ? "FIND YOUR PEOPLE" : modal === "profile" ? "MAKE IT YOURS" : "STAY IN THE LOOP"}</span><h2>{modal === "new" ? "New conversation" : modal === "profile" ? "Your profile" : "Notifications"}</h2></div><button className="icon-button" onClick={() => setModal(null)} aria-label="Close dialog"><X size={19} /></button></div>
-          {modal === "new" ? <div className="new-conversation"><p>Look up a VibeChat member by name or email to start a private chat.</p><div className="modal-search"><Search size={17} /><input autoFocus value={newQuery} onChange={(event) => { setNewQuery(event.target.value); if (!event.target.value) setUsers([]); }} placeholder="Search people..." /></div><div className="user-results">{newQuery.trim() ? users.map((person) => <button key={person.id} onClick={() => void startConversation(person.email ?? "")}><Avatar name={person.name} image={person.image} /><span><strong>{person.name}</strong><small>{person.email}</small></span><ArrowRight size={17} /></button>) : null}{newQuery.length > 1 && !users.length ? <div className="result-empty">No people found yet. Check the spelling and try again.</div> : null}</div></div>
-            : modal === "profile" ? <form className="profile-form" onSubmit={(event) => void saveProfile(event)}><div className="profile-preview"><Avatar name={user.name} image={user.image} /><span><strong>{user.email}</strong><small>Your profile is visible to people you chat with.</small></span></div><label htmlFor="profile-name">Display name</label><input id="profile-name" minLength={2} maxLength={60} required value={profileName} onChange={(event) => setProfileName(event.target.value)} /><label htmlFor="profile-bio">A little about you</label><textarea id="profile-bio" maxLength={240} value={profileBio} onChange={(event) => setProfileBio(event.target.value)} placeholder="What are you into lately?" /><div className="profile-options"><span><span className="theme-option-icon">◐</span><span><strong>Appearance</strong><small>{dark ? "Dark mode" : "Light mode"}</small></span></span><button type="button" className={`toggle-switch${dark ? " toggle-on" : ""}`} onClick={changeTheme} aria-label="Toggle dark mode"><i /></button></div><button className="submit-button" disabled={profileBusy}>{profileBusy ? <LoaderCircle className="spin" size={17} /> : "Save changes"}<ArrowRight size={17} /></button></form>
-            : <div className="notification-panel">{notifications.length ? notifications.map((notification) => <button className="notification-row" key={notification.id} onClick={() => {
-              const conversationId = notification.payload.conversationId;
-              if (conversationId) {
-                setActiveId(conversationId);
-                setMobileChat(true);
-              }
-              setModal(null);
-            }}><Avatar name={notification.actor?.name} image={notification.actor?.image} small /><span><strong>{notification.actor?.name ?? "Someone"} sent you a message</strong><small>{formatTime(notification.createdAt)}</small></span><i className={!notification.readAt ? "unread-mark" : ""} /></button>) : <><Bell size={22} /><strong>You&apos;re all caught up.</strong><span>New messages from your people will show up here.</span></>}<button className="text-button" onClick={() => setModal(null)}>Back to your conversations</button></div>}
+        <section className="modal-card" role="dialog" aria-modal="true" aria-label={modal === "new" ? "Send message request" : modal === "profile" ? "Profile settings" : "Notifications"}>
+          <div className="modal-heading"><div><span className="section-eyebrow">{modal === "new" ? "EXACT USERNAME MATCH" : modal === "profile" ? "MAKE IT YOURS" : "STAY IN THE LOOP"}</span><h2>{modal === "new" ? "Send chat request" : modal === "profile" ? "Your profile" : "Notifications"}</h2></div><button className="icon-button" onClick={() => setModal(null)} aria-label="Close dialog"><X size={19} /></button></div>
+          {error ? <div className="inline-error modal-error" role="alert"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div> : null}
+          {modal === "new" ? <div className="new-conversation"><p>Enter someone&apos;s exact VibeChat username to find their account and click <strong>Add</strong> to send a request.</p><div className="modal-search"><Search size={17} /><input autoFocus value={newQuery} onChange={(event) => {
+            const val = event.target.value;
+            setNewQuery(val);
+            if (val.trim().replace(/^@+/, "").length < 3) {
+              setUsers([]);
+              setSearchingUsers(false);
+            } else {
+              setSearchingUsers(true);
+            }
+          }} placeholder="Exact username (e.g. parmarrohitk)" /></div><div className="user-results">{newQuery.trim() ? users.map((person) => {
+            const actionText =
+              person.status === "ACCEPTED"
+                ? "Open chat"
+                : person.status === "PENDING"
+                  ? person.requestedById === user.id
+                    ? "Pending"
+                    : "Review"
+                  : "Add";
+            const busyAdding = sendingRequestTo === person.username;
+            return (
+              <div className="user-result-row" key={person.id}>
+                <Avatar name={person.name} image={person.image} />
+                <div className="user-result-info">
+                  <strong>{person.name ?? person.username}</strong>
+                  <small>@{person.username}</small>
+                </div>
+                <button
+                  type="button"
+                  className={person.status === "PENDING" && person.requestedById === user.id ? "request-decline-btn" : "request-approve-btn"}
+                  disabled={busyAdding}
+                  onClick={() => {
+                    if (person.status === "ACCEPTED" && person.conversationId) {
+                      setActiveId(person.conversationId);
+                      setSidebarTab("chats");
+                      setMobileChat(true);
+                      setModal(null);
+                    } else if (person.status === "PENDING" && person.conversationId) {
+                      setActiveId(person.conversationId);
+                      setSidebarTab("requests");
+                      setMobileChat(true);
+                      setModal(null);
+                    } else {
+                      void startConversation(person.username ?? "");
+                    }
+                  }}
+                >
+                  {busyAdding ? "Sending..." : actionText}
+                </button>
+              </div>
+            );
+          }) : null}{searchingUsers ? <div className="result-empty">Looking up @{newQuery.trim().replace(/^@+/, "")}...</div> : newQuery.trim().replace(/^@+/, "").length >= 3 && !users.length ? <div className="result-empty">No user found with that exact username. Check spelling and try again.</div> : null}</div></div>
+            : modal === "profile" ? <form className="profile-form" onSubmit={(event) => void saveProfile(event)}><div className="profile-preview"><Avatar name={user.name} image={user.image} /><span><strong>{user.email}</strong><small>{user.username ? `@${user.username}` : "Choose a username so people can find you"}</small></span></div><label htmlFor="profile-name">Display name</label><input id="profile-name" minLength={2} maxLength={60} required value={profileName} onChange={(event) => setProfileName(event.target.value)} /><label htmlFor="profile-username">Username</label><input id="profile-username" minLength={3} maxLength={24} required pattern="^@?[a-zA-Z0-9_]{3,24}$" title="3–24 characters: letters, numbers, or underscores" placeholder="your_username" value={profileUsername} onChange={(event) => setProfileUsername(event.target.value)} /><label htmlFor="profile-bio">A little about you</label><textarea id="profile-bio" maxLength={240} value={profileBio} onChange={(event) => setProfileBio(event.target.value)} placeholder="What are you into lately?" /><div className="profile-options"><span><span className="theme-option-icon">◐</span><span><strong>Appearance</strong><small>{dark ? "Dark mode" : "Light mode"}</small></span></span><button type="button" className={`toggle-switch${dark ? " toggle-on" : ""}`} onClick={changeTheme} aria-label="Toggle dark mode"><i /></button></div><button className="submit-button" disabled={profileBusy}>{profileBusy ? <LoaderCircle className="spin" size={17} /> : "Save changes"}<ArrowRight size={17} /></button></form>
+            : <div className="notification-panel">{notifications.length ? notifications.map((notification) => {
+              const label =
+                notification.type === "chat_request"
+                  ? "sent you a message request"
+                  : notification.type === "request_accepted"
+                    ? "approved your message request"
+                    : "sent you a message";
+              return (
+                <button className="notification-row" key={notification.id} onClick={() => {
+                  const conversationId = notification.payload.conversationId;
+                  if (conversationId) {
+                    setSidebarTab(notification.type === "chat_request" ? "requests" : "chats");
+                    setActiveId(conversationId);
+                    setMobileChat(true);
+                  }
+                  setModal(null);
+                }}><Avatar name={notification.actor?.name} image={notification.actor?.image} small /><span><strong>{notification.actor?.name ?? "Someone"} {label}</strong><small>{formatTime(notification.createdAt)}</small></span><i className={!notification.readAt ? "unread-mark" : ""} /></button>
+              );
+            }) : <><Bell size={22} /><strong>You&apos;re all caught up.</strong><span>New messages and requests will show up here.</span></>}<button className="text-button" onClick={() => setModal(null)}>Back to your conversations</button></div>}
         </section>
       </div> : null}
       {toast ? <div className="toast-message"><CheckCircle2Icon />{toast}</div> : null}
-      <RealtimeBridge conversationId={activeId || null} userId={user.id} onEvent={handleRealtimeEvent} onOnlineChange={setOnline} onNotification={handleNotification} />
+      <RealtimeBridge conversationId={activeApproved ? activeId : null} userId={user.id} onEvent={handleRealtimeEvent} onOnlineChange={setOnline} onNotification={handleNotification} onRequestChange={handleRequestChange} />
     </main>
   );
 }

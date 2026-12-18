@@ -1,5 +1,5 @@
 import { auth } from "@/lib/auth";
-import { isConversationMember } from "@/lib/conversations";
+import { getConversationMembership } from "@/lib/conversations";
 import { errorResponse } from "@/lib/http";
 import { prisma } from "@/lib/prisma";
 import { conversationChannel, getPusher } from "@/lib/realtime";
@@ -10,8 +10,12 @@ export async function POST(_request: Request, { params }: RouteContext) {
   const session = await auth();
   if (!session?.user?.id) return errorResponse("Sign in required.", 401);
   const { conversationId } = await params;
-  if (!(await isConversationMember(conversationId, session.user.id))) {
+  const membership = await getConversationMembership(conversationId, session.user.id);
+  if (!membership) {
     return errorResponse("Conversation not found.", 404);
+  }
+  if (membership.conversation.status !== "ACCEPTED") {
+    return errorResponse("This chat request must be approved first.", 403);
   }
 
   const readAt = new Date();

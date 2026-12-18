@@ -2,16 +2,19 @@ import { auth } from "@/lib/auth";
 import { isBlockedBetween } from "@/lib/conversations";
 import { errorResponse } from "@/lib/http";
 import { prisma } from "@/lib/prisma";
+import { getPusher } from "@/lib/realtime";
+import { usernameSchema } from "@/lib/username";
 import { z } from "zod";
 
 const createSchema = z.object({
-  email: z.string().trim().email().max(254),
+  username: usernameSchema,
 });
 
 export async function GET(request: Request) {
   const session = await auth();
   if (!session?.user?.id) return errorResponse("Sign in required.", 401);
   const search = new URL(request.url).searchParams.get("search")?.trim().slice(0, 100);
+  const normalizedSearch = search?.replace(/^@+/, "").toLowerCase();
 
   const conversations = await prisma.conversation.findMany({
     where: {
@@ -22,7 +25,12 @@ export async function GET(request: Request) {
               members: {
                 some: {
                   userId: { not: session.user.id },
-                  user: { name: { contains: search, mode: "insensitive" as const } },
+                  user: {
+                    OR: [
+                      { name: { contains: search, mode: "insensitive" as const } },
+                      ...(normalizedSearch ? [{ username: { contains: normalizedSearch, mode: "insensitive" as const } }] : []),
+                    ],
+                  },
                 },
               },
             }]
@@ -30,7 +38,7 @@ export async function GET(request: Request) {
       ],
     },
     include: {
-      members: { include: { user: { select: { id: true, name: true, image: true, lastSeenAt: true } } } },
+      members: { include: { user: { select: { id: true, name: true, username: true, image: true, lastSeenAt: true } } } },
       messages: {
         orderBy: { createdAt: "desc" },
         take: 1,
@@ -75,6 +83,8 @@ export async function GET(request: Request) {
     const latest = conversation.messages[0] ?? null;
     return {
       id: conversation.id,
+      status: conversation.status,
+      requestedById: conversation.requestedById,
       updatedAt: conversation.updatedAt,
       member: other?.user ?? null,
       lastMessage: latest
@@ -99,14 +109,32 @@ export async function POST(request: Request) {
   const session = await auth();
   if (!session?.user?.id) return errorResponse("Sign in required.", 401);
   const parsed = createSchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) return errorResponse("Enter a valid email address.");
-  const email = parsed.data.email.toLowerCase();
-  const target = await prisma.user.findUnique({
-    where: { email },
-    select: { id: true, emailVerified: true },
+  if (!parsed.success) {
+    return errorResponse(parsed.error.issues[0]?.message ?? "Enter a valid username.");
+  }
+
+  const me = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { username: true },
   });
-  if (!target?.emailVerified) return errorResponse("No verified VibeChat user was found with that email.", 404);
-  if (target.id === session.user.id) return errorResponse("You can't start a conversation with yourself.");
+  if (!me?.username) {
+    return errorResponse("Set your username in Profile settings before sending a chat request.");
+  }
+
+  const target = await prisma.user.findFirst({
+    where: {
+      username: parsed.data.username,
+      OR: [
+        { emailVerified: { not: null } },
+        { accounts: { some: {} } },
+      ],
+    },
+    select: { id: true },
+  });
+  if (!target) {
+    return errorResponse("No VibeChat user was found with that exact username.", 404);
+  }
+  if (target.id === session.user.id) return errorResponse("You can't send a chat request to yourself.");
   if (await isBlockedBetween(session.user.id, target.id)) {
     return errorResponse("This conversation isn't available.", 403);
   }
@@ -119,17 +147,80 @@ export async function POST(request: Request) {
         { members: { every: { userId: { in: [session.user.id, target.id] } } } },
       ],
     },
-    select: { id: true },
+    select: { id: true, status: true, requestedById: true },
   });
-  if (existing) return Response.json({ id: existing.id });
 
-  const conversation = await prisma.conversation.create({
-    data: {
-      members: {
-        create: [{ userId: session.user.id }, { userId: target.id }],
+  if (existing) {
+    if (existing.status === "ACCEPTED" || existing.status === "PENDING") {
+      return Response.json({
+        id: existing.id,
+        status: existing.status,
+        requestedById: existing.requestedById,
+      });
+    }
+
+    const reopened = await prisma.$transaction(async (transaction) => {
+      const updated = await transaction.conversation.update({
+        where: { id: existing.id },
+        data: { status: "PENDING", requestedById: session.user.id, updatedAt: new Date() },
+        select: { id: true, status: true, requestedById: true },
+      });
+      const notification = await transaction.notification.create({
+        data: {
+          recipientId: target.id,
+          actorId: session.user.id,
+          type: "chat_request",
+          payload: { conversationId: updated.id, username: me.username },
+        },
+        select: { id: true, type: true, payload: true, createdAt: true },
+      });
+      return { updated, notification };
+    });
+
+    try {
+      const realtime = getPusher();
+      await Promise.all([
+        realtime.trigger(`private-user-${target.id}`, "request:new", { conversationId: reopened.updated.id }),
+        realtime.trigger(`private-user-${target.id}`, "notification:new", reopened.notification),
+      ]);
+    } catch (error) {
+      console.error("Chat request was saved but realtime notification failed", error);
+    }
+    return Response.json(reopened.updated);
+  }
+
+  const created = await prisma.$transaction(async (transaction) => {
+    const conversation = await transaction.conversation.create({
+      data: {
+        status: "PENDING",
+        requestedById: session.user.id,
+        members: {
+          create: [{ userId: session.user.id }, { userId: target.id }],
+        },
       },
-    },
-    select: { id: true },
+      select: { id: true, status: true, requestedById: true },
+    });
+    const notification = await transaction.notification.create({
+      data: {
+        recipientId: target.id,
+        actorId: session.user.id,
+        type: "chat_request",
+        payload: { conversationId: conversation.id, username: me.username },
+      },
+      select: { id: true, type: true, payload: true, createdAt: true },
+    });
+    return { conversation, notification };
   });
-  return Response.json(conversation, { status: 201 });
+
+  try {
+    const realtime = getPusher();
+    await Promise.all([
+      realtime.trigger(`private-user-${target.id}`, "request:new", { conversationId: created.conversation.id }),
+      realtime.trigger(`private-user-${target.id}`, "notification:new", created.notification),
+    ]);
+  } catch (error) {
+    console.error("Chat request was created but realtime notification failed", error);
+  }
+
+  return Response.json(created.conversation, { status: 201 });
 }

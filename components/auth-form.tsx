@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   ArrowRight,
+  AtSign,
   CheckCircle2,
   LoaderCircle,
   LockKeyhole,
@@ -65,6 +66,7 @@ async function postJson(url: string, data: Record<string, string>) {
 export function AuthForm({ mode }: { mode: AuthMode }) {
   const router = useRouter();
   const [name, setName] = useState("");
+  const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [status, setStatus] = useState("");
@@ -123,7 +125,7 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
         verify: "/api/auth/resend-verification",
       };
       const fields: Record<string, string> = { email: email || emailParam };
-      if (mode === "register") Object.assign(fields, { name, password });
+      if (mode === "register") Object.assign(fields, { name, username, password });
       if (mode === "reset") Object.assign(fields, { token, password });
       const result = await postJson(endpoints[mode], fields);
       setStatus(result.message ?? "Done.");
@@ -195,6 +197,8 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
               {mode === "register" ? <>
                 <label htmlFor="name">Your name</label>
                 <div className="input-wrap"><UserRound size={17} /><input id="name" autoComplete="name" required minLength={2} maxLength={60} value={name} onChange={(event) => setName(event.target.value)} placeholder="How should we call you?" /></div>
+                <label htmlFor="username">Username</label>
+                <div className="input-wrap"><AtSign size={17} /><input id="username" autoComplete="username" required minLength={3} maxLength={24} pattern="^@?[a-zA-Z0-9_]{3,24}$" title="3–24 characters: letters, numbers, or underscores" value={username} onChange={(event) => setUsername(event.target.value)} placeholder="your_username" /></div>
               </> : null}
               {mode !== "reset" ? <>
                 <label htmlFor="email">Email address</label>

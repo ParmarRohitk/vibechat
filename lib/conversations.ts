@@ -1,11 +1,22 @@
 import { prisma } from "@/lib/prisma";
 
-export async function isConversationMember(conversationId: string, userId: string) {
-  const membership = await prisma.conversationMember.findUnique({
+export async function getConversationMembership(conversationId: string, userId: string) {
+  return prisma.conversationMember.findUnique({
     where: { userId_conversationId: { userId, conversationId } },
-    select: { id: true },
+    select: {
+      id: true,
+      conversation: { select: { status: true, requestedById: true } },
+    },
   });
-  return Boolean(membership);
+}
+
+export async function isConversationMember(conversationId: string, userId: string) {
+  return Boolean(await getConversationMembership(conversationId, userId));
+}
+
+export async function isConversationAccepted(conversationId: string, userId: string) {
+  const membership = await getConversationMembership(conversationId, userId);
+  return membership?.conversation.status === "ACCEPTED";
 }
 
 export async function isBlockedBetween(firstUserId: string, secondUserId: string) {

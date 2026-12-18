@@ -9,6 +9,7 @@ datasource db {
 model User {
   id                  String               @id @default(cuid())
   name                String?
+  username            String?              @unique
   email               String?              @unique
   emailVerified       DateTime?
   image               String?
@@ -76,13 +77,22 @@ model PasswordResetToken {
   @@index([userId])
 }
 
-model Conversation {
-  id        String               @id @default(cuid())
-  createdAt DateTime             @default(now())
-  updatedAt DateTime             @updatedAt
-  members   ConversationMember[]
-  messages  Message[]
+enum ConversationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+}
 
+model Conversation {
+  id            String               @id @default(cuid())
+  status        ConversationStatus   @default(ACCEPTED)
+  requestedById String?
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+  members       ConversationMember[]
+  messages      Message[]
+
+  @@index([status, updatedAt])
   @@index([updatedAt])
 }
 
