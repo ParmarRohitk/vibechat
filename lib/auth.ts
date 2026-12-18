@@ -16,6 +16,30 @@ if (process.env.NODE_ENV === "production") {
   }
 }
 
+const authVersionCache = new Map<string, { version: number; expiresAt: number }>();
+
+export function invalidateAuthVersionCache(userId: string) {
+  authVersionCache.delete(userId);
+}
+
+async function getCachedAuthVersion(userId: string) {
+  const now = Date.now();
+  const cached = authVersionCache.get(userId);
+  if (cached && cached.expiresAt > now) {
+    return cached.version;
+  }
+  const account = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { authVersion: true },
+  });
+  if (!account) {
+    authVersionCache.delete(userId);
+    return null;
+  }
+  authVersionCache.set(userId, { version: account.authVersion, expiresAt: now + 10_000 });
+  return account.authVersion;
+}
+
 const credentialsSchema = z.object({
   email: z.string().email().max(254),
   password: z.string().min(1).max(128),
@@ -69,18 +93,12 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   callbacks: {
     async jwt({ token, user }) {
       if (user?.id) {
-        const account = await prisma.user.findUnique({
-          where: { id: user.id },
-          select: { authVersion: true },
-        });
+        const version = await getCachedAuthVersion(user.id);
         token.sub = user.id;
-        token.authVersion = account?.authVersion ?? 0;
+        token.authVersion = version ?? 0;
       } else if (token.sub && typeof token.authVersion === "number") {
-        const account = await prisma.user.findUnique({
-          where: { id: token.sub },
-          select: { authVersion: true },
-        });
-        if (!account || account.authVersion !== token.authVersion) {
+        const version = await getCachedAuthVersion(token.sub);
+        if (version === null || version !== token.authVersion) {
           token.sub = undefined;
           token.exp = 0;
         }

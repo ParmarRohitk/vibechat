@@ -1,6 +1,7 @@
 import { HeadObjectCommand } from "@aws-sdk/client-s3";
+import { after } from "next/server";
 import { auth } from "@/lib/auth";
-import { getConversationMembership, isBlockedBetween } from "@/lib/conversations";
+import { getConversationMembership } from "@/lib/conversations";
 import { errorResponse } from "@/lib/http";
 import { prisma } from "@/lib/prisma";
 import { conversationChannel, getPusher } from "@/lib/realtime";
@@ -91,107 +92,191 @@ export async function GET(request: Request, { params }: RouteContext) {
 }
 
 export async function POST(request: Request, { params }: RouteContext) {
-  const session = await auth();
+  const [session, { conversationId }, rawBody] = await Promise.all([
+    auth(),
+    params,
+    request.json().catch(() => null),
+  ]);
   if (!session?.user?.id) return errorResponse("Sign in required.", 401);
-  const { conversationId } = await params;
-  if (!(await checkRateLimit(`message:${session.user.id}`, 60, 60 * 1000))) {
-    return errorResponse("You're sending messages too quickly. Try again in a minute.", 429);
-  }
-  const membership = await getConversationMembership(conversationId, session.user.id);
-  if (!membership) {
-    return errorResponse("Conversation not found.", 404);
-  }
-  if (membership.conversation.status !== "ACCEPTED") {
-    return errorResponse("This chat request must be approved before sending messages.", 403);
-  }
-  const members = await prisma.conversationMember.findMany({
-    where: { conversationId },
-    select: { userId: true },
-  });
-  const recipient = members.find((member) => member.userId !== session.user.id);
-  if (!recipient || (await isBlockedBetween(session.user.id, recipient.userId))) {
-    return errorResponse("You can't send messages in this conversation.", 403);
-  }
 
-  const parsed = sendSchema.safeParse(await request.json().catch(() => null));
+  const parsed = sendSchema.safeParse(rawBody);
   if (!parsed.success) return errorResponse(parsed.error.issues[0]?.message ?? "Invalid message.");
-  if (parsed.data.replyToId) {
-    const reply = await prisma.message.findFirst({
-      where: { id: parsed.data.replyToId, conversationId, deletedAt: null },
-      select: { id: true },
-    });
-    if (!reply) return errorResponse("The message you're replying to wasn't found.");
+
+  const attachments: z.infer<typeof attachmentSchema>[] = parsed.data.attachments;
+  if (attachments.some((attachment) => !attachment.key.startsWith(`users/${session.user.id}/`))) {
+    return errorResponse("Invalid attachment.");
   }
 
-  const attachments: z.infer<typeof attachmentSchema>[] = [];
-  if (parsed.data.attachments.length) {
-    try {
-      const { client, bucket } = getStorage();
-      for (const attachment of parsed.data.attachments) {
-        if (!attachment.key.startsWith(`users/${session.user.id}/`)) {
-          return errorResponse("Invalid attachment.");
-        }
+  const verifyAttachments = async () => {
+    if (!attachments.length) return;
+    const { client, bucket } = getStorage();
+    await Promise.all(
+      attachments.map(async (attachment) => {
         const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: attachment.key }));
         if (head.ContentLength !== attachment.size || head.ContentType !== attachment.contentType) {
-          return errorResponse("The uploaded file did not match its declared details.");
+          throw new Error("MISMATCH");
         }
-        attachments.push(attachment);
-      }
-    } catch (error) {
-      console.error("Could not verify uploaded attachment", error);
-      return errorResponse("The uploaded file could not be verified.", 400);
-    }
-  }
+      }),
+    );
+  };
 
-  const { messageId, notification } = await prisma.$transaction(async (transaction) => {
-    const created = await transaction.message.create({
-      data: {
-        conversationId,
-        senderId: session.user.id,
-        body: parsed.data.body,
-        replyToId: parsed.data.replyToId,
-        receipts: { create: members.filter((member) => member.userId !== session.user.id).map((member) => ({ userId: member.userId })) },
-        attachments: {
-          create: attachments.map((attachment) => ({
-            fileName: attachment.fileName,
-            contentType: attachment.contentType,
-            size: attachment.size,
-            storageKey: attachment.key,
-          })),
-        },
-      },
-      select: { id: true },
-    });
-    const notification = await transaction.notification.create({
-      data: {
-        recipientId: recipient.userId,
-        actorId: session.user.id,
-        type: "message",
-        payload: { conversationId, messageId: created.id },
-      },
-      select: { id: true, type: true, payload: true, createdAt: true },
-    });
-    await transaction.conversation.update({ where: { id: conversationId }, data: { updatedAt: new Date() } });
-    return { messageId: created.id, notification };
-  });
-  const message = await prisma.message.findUniqueOrThrow({
-    where: { id: messageId },
-    include: {
-      sender: { select: { id: true, name: true, image: true } },
-      replyTo: { select: { id: true, body: true, sender: { select: { name: true } } } },
-      attachments: { select: { id: true, fileName: true, contentType: true, size: true } },
-      reactions: { select: { id: true, emoji: true, userId: true } },
-      receipts: { select: { userId: true, deliveredAt: true, readAt: true } },
-    },
-  });
+  let allowed = false;
+  let conversation: {
+    status: string;
+    members: {
+      userId: string;
+      user: {
+        id: string;
+        name: string | null;
+        image: string | null;
+        blocks: { blockerId: string }[];
+        blockedBy: { blockerId: string }[];
+      };
+    }[];
+  } | null = null;
+  let replyTarget: { id: string; body: string; sender: { name: string | null } } | null = null;
+
   try {
-    const realtime = getPusher();
-    await Promise.all([
-      realtime.trigger(conversationChannel(conversationId), "message:new", message),
-      realtime.trigger(`private-user-${recipient.userId}`, "notification:new", notification),
+    [allowed, conversation, replyTarget] = await Promise.all([
+      checkRateLimit(`message:${session.user.id}`, 60, 60 * 1000),
+      prisma.conversation.findUnique({
+        where: { id: conversationId },
+        select: {
+          status: true,
+          members: {
+            select: {
+              userId: true,
+              user: {
+                select: {
+                  id: true,
+                  name: true,
+                  image: true,
+                  blocks: { where: { blockedId: session.user.id }, select: { blockerId: true }, take: 1 },
+                  blockedBy: { where: { blockerId: session.user.id }, select: { blockerId: true }, take: 1 },
+                },
+              },
+            },
+          },
+        },
+      }),
+      parsed.data.replyToId
+        ? prisma.message.findFirst({
+            where: { id: parsed.data.replyToId, conversationId, deletedAt: null },
+            select: { id: true, body: true, sender: { select: { name: true } } },
+          })
+        : Promise.resolve(null),
+      verifyAttachments(),
     ]);
   } catch (error) {
+    if (error instanceof Error && error.message === "MISMATCH") {
+      return errorResponse("The uploaded file did not match its declared details.");
+    }
+    console.error("Could not verify uploaded attachment", error);
+    return errorResponse("The uploaded file could not be verified.", 400);
+  }
+
+  if (!allowed) {
+    return errorResponse("You're sending messages too quickly. Try again in a minute.", 429);
+  }
+  const senderMember = conversation?.members.find((member) => member.userId === session.user.id);
+  if (!conversation || !senderMember) {
+    return errorResponse("Conversation not found.", 404);
+  }
+  if (conversation.status !== "ACCEPTED") {
+    return errorResponse("This chat request must be approved before sending messages.", 403);
+  }
+  const recipient = conversation.members.find((member) => member.userId !== session.user.id);
+  if (!recipient || recipient.user.blocks.length > 0 || recipient.user.blockedBy.length > 0) {
+    return errorResponse("You can't send messages in this conversation.", 403);
+  }
+  if (parsed.data.replyToId && !replyTarget) {
+    return errorResponse("The message you're replying to wasn't found.");
+  }
+
+  const created = await prisma.message.create({
+    data: {
+      conversationId,
+      senderId: session.user.id,
+      body: parsed.data.body,
+      replyToId: parsed.data.replyToId,
+    },
+    select: {
+      id: true,
+      conversationId: true,
+      body: true,
+      senderId: true,
+      createdAt: true,
+      editedAt: true,
+      deletedAt: true,
+    },
+  });
+
+  const createdAttachments = attachments.length
+    ? await prisma.attachment.createManyAndReturn({
+        data: attachments.map((attachment) => ({
+          messageId: created.id,
+          fileName: attachment.fileName,
+          contentType: attachment.contentType,
+          size: attachment.size,
+          storageKey: attachment.key,
+        })),
+        select: { id: true, fileName: true, contentType: true, size: true },
+      })
+    : [];
+
+  const message = {
+    ...created,
+    sender: {
+      id: senderMember.user.id,
+      name: senderMember.user.name,
+      image: senderMember.user.image,
+    },
+    replyTo: replyTarget,
+    attachments: createdAttachments,
+    reactions: [],
+    receipts: [{ userId: recipient.userId, deliveredAt: null, readAt: null }],
+  };
+
+  let realtimeUnavailable = false;
+  try {
+    await getPusher().trigger(conversationChannel(conversationId), "message:new", message);
+  } catch (error) {
+    realtimeUnavailable = true;
     console.error("Message was saved but realtime delivery failed", error);
+  }
+
+  const senderId = session.user.id;
+  const recipientId = recipient.userId;
+  after(async () => {
+    await Promise.all([
+      prisma.messageReceipt
+        .create({ data: { messageId: created.id, userId: recipientId } })
+        .catch((error) => console.error("Could not create message receipt", error)),
+      prisma.conversation
+        .update({ where: { id: conversationId }, data: { updatedAt: new Date() } })
+        .catch((error) => console.error("Could not update conversation timestamp", error)),
+      prisma.notification
+        .create({
+          data: {
+            recipientId,
+            actorId: senderId,
+            type: "message",
+            payload: { conversationId, messageId: created.id },
+          },
+          select: { id: true, type: true, payload: true, createdAt: true },
+        })
+        .then(async (notification) => {
+          try {
+            await getPusher().trigger(`private-user-${recipientId}`, "notification:new", notification);
+          } catch (error) {
+            console.error("Notification was saved but realtime delivery failed", error);
+          }
+        })
+        .catch((error) => console.error("Could not create message notification", error)),
+    ]);
+  });
+
+  if (realtimeUnavailable) {
     return Response.json({ message, realtimeUnavailable: true }, { status: 201 });
   }
   return Response.json({ message }, { status: 201 });

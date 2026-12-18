@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { hash } from "bcryptjs";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { invalidateAuthVersionCache } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
 const schema = z.object({
@@ -27,5 +28,6 @@ export async function POST(request: Request) {
     prisma.passwordResetToken.delete({ where: { id: reset.id } }),
     prisma.session.deleteMany({ where: { userId: reset.userId } }),
   ]);
+  invalidateAuthVersionCache(reset.userId);
   return Response.json({ message: "Password updated. You can now sign in." });
 }

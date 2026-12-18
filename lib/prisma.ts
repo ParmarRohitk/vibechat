@@ -25,7 +25,7 @@ export const prisma =
   new PrismaClient({
     adapter: new PrismaPg({
       connectionString: getConnectionString(),
-      max: 5,
+      max: 10,
     }),
     transactionOptions: {
       maxWait: 10000,

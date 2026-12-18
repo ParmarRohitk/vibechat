@@ -8,6 +8,7 @@ import {
   Bell,
   Check,
   CheckCheck,
+  Clock,
   FileText,
   ImagePlus,
   LoaderCircle,
@@ -56,6 +57,7 @@ type Message = {
   attachments: Attachment[];
   reactions: Reaction[];
   receipts: Receipt[];
+  pending?: boolean;
 };
 type Conversation = {
   id: string;
@@ -77,6 +79,8 @@ type NotificationItem = {
   actor: { name: string | null; image: string | null } | null;
 };
 type Props = { user: { id: string; name: string; username: string | null; email: string; image: string | null } };
+
+let optimisticSeq = 0;
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
@@ -154,6 +158,7 @@ export function ChatShell({ user: initialUser }: Props) {
   const preserveScroll = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingSentAt = useRef(0);
   const acceptedConversations = useMemo(
     () => conversations.filter((conversation) => conversation.status === "ACCEPTED"),
     [conversations],
@@ -378,30 +383,117 @@ export function ChatShell({ user: initialUser }: Props) {
 
   async function sendMessage(event?: FormEvent) {
     event?.preventDefault();
-    if (!activeId || !activeApproved || active?.blockedByMe || active?.blockedMe || sending || (!draft.trim() && !pendingFiles.length)) return;
-    setSending(true);
+    const targetConversationId = activeId;
+    const text = draft.trim();
+    const filesToUpload = pendingFiles;
+    const replyTarget = reply;
+    if (!targetConversationId || !activeApproved || active?.blockedByMe || active?.blockedMe || sending || (!text && !filesToUpload.length)) return;
+
     setError("");
+    let uploadedAttachments: { key: string; fileName: string; contentType: string; size: number }[] = [];
+    if (filesToUpload.length) {
+      setSending(true);
+      try {
+        uploadedAttachments = await Promise.all(filesToUpload.map(uploadFile));
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Could not upload attachment.");
+        setSending(false);
+        return;
+      }
+      setSending(false);
+    }
+
+    const tempId = `temp-${++optimisticSeq}`;
+    const nowIso = new Date().toISOString();
+    const optimisticMessage: Message = {
+      id: tempId,
+      conversationId: targetConversationId,
+      body: text,
+      senderId: user.id,
+      sender: { id: user.id, name: user.name, username: user.username, image: user.image },
+      createdAt: nowIso,
+      replyTo: replyTarget ? { id: replyTarget.id, body: replyTarget.body, sender: { name: replyTarget.sender.name } } : null,
+      attachments: uploadedAttachments.map((file, index) => ({
+        id: `${tempId}-att-${index}`,
+        fileName: file.fileName,
+        contentType: file.contentType,
+        size: file.size,
+      })),
+      reactions: [],
+      receipts: [],
+      pending: true,
+    };
+
+    setMessages((items) => [...items, optimisticMessage]);
+    setMessagesConversationId(targetConversationId);
+    setConversations((items) =>
+      items.map((item) =>
+        item.id === targetConversationId
+          ? {
+              ...item,
+              lastMessage: {
+                id: tempId,
+                body: text,
+                senderId: user.id,
+                senderName: user.name,
+                createdAt: nowIso,
+                attachments: optimisticMessage.attachments.map(({ id, fileName }) => ({ id, fileName })),
+              },
+            }
+          : item,
+      ),
+    );
+    setDraft("");
+    setPendingFiles([]);
+    setReply(null);
+    setEmojiOpen(false);
+    lastTypingSentAt.current = 0;
+    if (typingTimer.current) {
+      clearTimeout(typingTimer.current);
+      typingTimer.current = null;
+    }
+    inputRef.current?.focus();
+
     try {
-      const attachments = await Promise.all(pendingFiles.map(uploadFile));
       const result = await requestJson<{ message: Message; realtimeUnavailable?: boolean }>(
-        `/api/conversations/${activeId}/messages`,
-        { method: "POST", body: JSON.stringify({ body: draft.trim(), replyToId: reply?.id, attachments }) },
+        `/api/conversations/${targetConversationId}/messages`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            body: text,
+            replyToId: replyTarget?.id,
+            attachments: uploadedAttachments,
+          }),
+        },
       );
-      setMessages((items) => items.some((item) => item.id === result.message.id) ? items : [...items, result.message]);
-      setMessagesConversationId(activeId);
-      setConversations((items) => items.map((item) => item.id === activeId
-        ? { ...item, lastMessage: { id: result.message.id, body: result.message.body, senderId: user.id, senderName: user.name, createdAt: result.message.createdAt, attachments: result.message.attachments.map(({ id, fileName }) => ({ id, fileName })) } }
-        : item));
-      setDraft("");
-      setPendingFiles([]);
-      setReply(null);
-      setEmojiOpen(false);
+      setMessages((items) => {
+        const exists = items.some((item) => item.id === result.message.id);
+        return items
+          .map((item) => (item.id === tempId ? (exists ? null : result.message) : item))
+          .filter((item): item is Message => Boolean(item));
+      });
+      setConversations((items) =>
+        items.map((item) =>
+          item.id === targetConversationId
+            ? {
+                ...item,
+                lastMessage: {
+                  id: result.message.id,
+                  body: result.message.body,
+                  senderId: user.id,
+                  senderName: user.name,
+                  createdAt: result.message.createdAt,
+                  attachments: result.message.attachments.map(({ id, fileName }) => ({ id, fileName })),
+                },
+              }
+            : item,
+        ),
+      );
       if (result.realtimeUnavailable) showToast("Message sent. Realtime delivery is temporarily unavailable.");
     } catch (cause) {
+      setMessages((items) => items.filter((item) => item.id !== tempId));
+      setDraft((current) => current || text);
       setError(cause instanceof Error ? cause.message : "Could not send this message.");
-    } finally {
-      setSending(false);
-      inputRef.current?.focus();
     }
   }
 
@@ -560,9 +652,19 @@ export function ChatShell({ user: initialUser }: Props) {
 
   function onDraftChange(value: string) {
     setDraft(value);
-    void sendTyping(value.length > 0);
+    const now = Date.now();
+    if (value.length > 0 && now - lastTypingSentAt.current > 1500) {
+      lastTypingSentAt.current = now;
+      void sendTyping(true);
+    } else if (value.length === 0) {
+      lastTypingSentAt.current = 0;
+      void sendTyping(false);
+    }
     if (typingTimer.current) clearTimeout(typingTimer.current);
-    typingTimer.current = setTimeout(() => void sendTyping(false), 1800);
+    typingTimer.current = setTimeout(() => {
+      lastTypingSentAt.current = 0;
+      void sendTyping(false);
+    }, 1800);
   }
 
   async function toggleReaction(message: Message, emoji: string) {
@@ -939,14 +1041,14 @@ export function ChatShell({ user: initialUser }: Props) {
                           {!message.deletedAt ? message.attachments.map((file) => <a className="attachment-card" href={`/api/attachments/${file.id}`} key={file.id} target="_blank" rel="noreferrer">{file.contentType.startsWith("image/") ? <ImagePlus size={17} /> : <FileText size={17} />}<span><strong>{file.fileName}</strong><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></span><ArrowDown size={15} /></a>) : null}
                           {message.deletedAt ? <p className="deleted-copy">This message was deleted</p> : null}
                         </div>}
-                        {!message.deletedAt ? <div className="message-meta"><time>{formatTime(message.createdAt)}</time>{message.editedAt ? <span>edited</span> : null}{mine ? <span className="receipt-icon" title={receipt?.readAt ? "Read" : receipt?.deliveredAt ? "Delivered" : "Sent"}>{receipt?.readAt ? <CheckCheck size={14} /> : receipt?.deliveredAt ? <CheckCheck size={14} /> : <Check size={14} />}</span> : null}</div> : null}
+                        {!message.deletedAt ? <div className="message-meta"><time>{formatTime(message.createdAt)}</time>{message.editedAt ? <span>edited</span> : null}{mine ? <span className="receipt-icon" title={message.pending ? "Sending" : receipt?.readAt ? "Read" : receipt?.deliveredAt ? "Delivered" : "Sent"}>{message.pending ? <Clock size={12} /> : receipt?.readAt ? <CheckCheck size={14} /> : receipt?.deliveredAt ? <CheckCheck size={14} /> : <Check size={14} />}</span> : null}</div> : null}
                         {message.reactions.length ? <div className="reaction-list">{Array.from(new Set(message.reactions.map((reaction) => reaction.emoji))).map((emoji) => {
                           const reactions = message.reactions.filter((reaction) => reaction.emoji === emoji);
                           return <button className={reactions.some((reaction) => reaction.userId === user.id) ? "reaction-active" : ""} key={emoji} onClick={() => void toggleReaction(message, emoji)}>{emoji} <span>{reactions.length}</span></button>;
                         })}</div> : null}
                       </div>
                       <div className="message-actions">
-                        {!message.deletedAt ? <>
+                        {!message.deletedAt && !message.pending ? <>
                           <button aria-label="React with a heart" onClick={() => void toggleReaction(message, "❤️")}>♥</button>
                           <button aria-label="Reply to message" onClick={() => { setReply(message); inputRef.current?.focus(); }}><ArrowLeft size={14} /></button>
                           {mine ? <div className="menu-anchor"><button aria-label="More message actions" onClick={() => setMessageMenu((current) => current === message.id ? "" : message.id)}><MoreHorizontal size={15} /></button>{messageMenu === message.id ? <div className="action-menu message-action-menu"><button onClick={() => { setEditing(message.id); setEditDraft(message.body); setMessageMenu(""); }}>Edit message</button><button className="danger-menu-item" onClick={() => { setMessageMenu(""); void deleteMessage(message); }}><Trash2 size={13} />Delete message</button></div> : null}</div> : null}

@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
 export async function checkRateLimit(key: string, limit: number, windowMs: number) {
@@ -7,38 +6,13 @@ export async function checkRateLimit(key: string, limit: number, windowMs: numbe
   const resetAt = new Date(now.getTime() + windowMs);
   const hashedKey = createHash("sha256").update(key).digest("hex");
 
-  const incremented = await prisma.rateLimit.updateMany({
-    where: { key: hashedKey, resetAt: { gt: now }, count: { lt: limit } },
-    data: { count: { increment: 1 } },
-  });
-  if (incremented.count === 1) return true;
-
-  const reset = await prisma.rateLimit.updateMany({
-    where: { key: hashedKey, resetAt: { lte: now } },
-    data: { count: 1, resetAt },
-  });
-  if (reset.count === 1) return true;
-
-  const existing = await prisma.rateLimit.findUnique({
-    where: { key: hashedKey },
-    select: { count: true, resetAt: true },
-  });
-  if (existing && existing.resetAt > now && existing.count >= limit) {
-    return false;
-  }
-
-  try {
-    await prisma.rateLimit.create({ data: { key: hashedKey, count: 1, resetAt } });
-    return true;
-  } catch (error) {
-    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") {
-      throw error;
-    }
-  }
-
-  const raced = await prisma.rateLimit.updateMany({
-    where: { key: hashedKey, resetAt: { gt: now }, count: { lt: limit } },
-    data: { count: { increment: 1 } },
-  });
-  return raced.count === 1;
+  const rows = await prisma.$queryRaw<{ count: number }[]>`
+    INSERT INTO "RateLimit" ("key", "count", "resetAt")
+    VALUES (${hashedKey}, 1, ${resetAt})
+    ON CONFLICT ("key") DO UPDATE
+    SET "count" = CASE WHEN "RateLimit"."resetAt" <= ${now} THEN 1 ELSE "RateLimit"."count" + 1 END,
+        "resetAt" = CASE WHEN "RateLimit"."resetAt" <= ${now} THEN ${resetAt} ELSE "RateLimit"."resetAt" END
+    RETURNING "count"
+  `;
+  return (rows[0]?.count ?? 1) <= limit;
 }
