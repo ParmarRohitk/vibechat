@@ -5,8 +5,16 @@ import { PrismaAdapter } from "@auth/prisma-adapter";
 import { compare } from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { resolveLiveAuthUrl } from "@/lib/email";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { getClientAddress } from "@/lib/http";
+
+if (process.env.NODE_ENV === "production") {
+  const resolvedAuthUrl = resolveLiveAuthUrl();
+  if (resolvedAuthUrl) {
+    process.env.AUTH_URL = resolvedAuthUrl;
+  }
+}
 
 const credentialsSchema = z.object({
   email: z.string().email().max(254),
@@ -14,6 +22,7 @@ const credentialsSchema = z.object({
 });
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
+  trustHost: true,
   adapter: PrismaAdapter(prisma),
   session: { strategy: "jwt" },
   pages: {

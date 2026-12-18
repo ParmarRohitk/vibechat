@@ -17,7 +17,7 @@ export async function POST(request: Request) {
 
   let baseUrl: URL;
   try {
-    baseUrl = getAuthBaseUrl();
+    baseUrl = getAuthBaseUrl(request);
   } catch (error) {
     console.error("Verification email URL is not configured", error);
     return NextResponse.json({ error: "Email verification is not configured yet." }, { status: 503 });

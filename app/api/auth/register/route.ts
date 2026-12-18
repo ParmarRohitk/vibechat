@@ -26,7 +26,7 @@ export async function POST(request: Request) {
     return errorResponse(parsed.error.issues[0]?.message ?? "Invalid registration details.");
   }
   try {
-    getAuthBaseUrl();
+    getAuthBaseUrl(request);
   } catch (error) {
     console.error("Registration email URL is not configured", error);
     return errorResponse("Email verification is not configured yet.", 503);
@@ -63,7 +63,7 @@ export async function POST(request: Request) {
     await prisma.verificationToken.create({
       data: { identifier: email, token: tokenHash, expires },
     });
-    const url = new URL("/verify-email", getAuthBaseUrl());
+    const url = new URL("/verify-email", getAuthBaseUrl(request));
     url.searchParams.set("token", token);
     url.searchParams.set("email", email);
     await sendAccountEmail(

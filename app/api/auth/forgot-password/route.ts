@@ -16,7 +16,7 @@ export async function POST(request: Request) {
   }
   let baseUrl: URL;
   try {
-    baseUrl = getAuthBaseUrl();
+    baseUrl = getAuthBaseUrl(request);
   } catch (error) {
     console.error("Password reset email URL is not configured", error);
     return NextResponse.json({ error: "Password reset is not configured yet." }, { status: 503 });

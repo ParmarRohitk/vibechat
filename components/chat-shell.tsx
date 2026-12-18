@@ -365,14 +365,31 @@ export function ChatShell({ user: initialUser }: Props) {
   }
 
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  function resolveFileContentType(file: File) {
+    if (file.type) return file.type;
+    const ext = file.name.split(".").pop()?.toLowerCase();
+    const fallbackTypes: Record<string, string> = {
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      png: "image/png",
+      webp: "image/webp",
+      gif: "image/gif",
+      pdf: "application/pdf",
+      txt: "text/plain",
+      docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    };
+    return (ext && fallbackTypes[ext]) || "application/octet-stream";
+  }
+
   async function uploadFile(file: File) {
+    const contentType = resolveFileContentType(file);
     const signed = await requestJson<{ uploadUrl: string; key: string; fileName: string; contentType: string; size: number }>(
       "/api/uploads/sign",
-      { method: "POST", body: JSON.stringify({ fileName: file.name, contentType: file.type, size: file.size }) },
+      { method: "POST", body: JSON.stringify({ fileName: file.name, contentType, size: file.size }) },
     );
     const response = await fetch(signed.uploadUrl, {
       method: "PUT",
-      headers: { "Content-Type": file.type },
+      headers: { "Content-Type": contentType },
       body: file,
     });
     if (!response.ok) throw new Error(`Could not upload ${file.name}.`);
