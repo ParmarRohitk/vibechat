@@ -6,9 +6,11 @@ import {
   ArrowRight,
   ArrowUp,
   Bell,
+  BellRing,
   Check,
   CheckCheck,
   Clock,
+  Download,
   FileText,
   ImagePlus,
   LoaderCircle,
@@ -21,12 +23,27 @@ import {
   Send,
   Settings,
   Smile,
+  Smartphone,
   Trash2,
   X,
 } from "lucide-react";
 import { signOut } from "next-auth/react";
 import dynamic from "next/dynamic";
 import { ChangeEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EmojiGifStickerPicker } from "./emoji-gif-sticker-picker";
+import {
+  formatGifToken,
+  formatStickerToken,
+  getMediaPreviewLabel,
+  parseMediaToken,
+  type GifItem,
+  type StickerItem,
+} from "@/lib/media-picker";
+
+type BeforeInstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+};
 
 const RealtimeBridge = dynamic(() => import("./realtime-bridge"), { ssr: false });
 
@@ -132,6 +149,12 @@ export function ChatShell({ user: initialUser }: Props) {
   const [error, setError] = useState("");
   const [messageError, setMessageError] = useState<{ conversationId: string; message: string } | null>(null);
   const [modal, setModal] = useState<"new" | "profile" | "notifications" | null>(null);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isInstalled, setIsInstalled] = useState(false);
+  const [isIos, setIsIos] = useState(false);
+  const [showIosGuide, setShowIosGuide] = useState(false);
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | "unsupported">("unsupported");
+  const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
   const [newQuery, setNewQuery] = useState("");
   const [users, setUsers] = useState<User[]>([]);
   const [searchingUsers, setSearchingUsers] = useState(false);
@@ -201,7 +224,44 @@ export function ChatShell({ user: initialUser }: Props) {
 
   useEffect(() => {
     let activeEffect = true;
-    const themeFrame = requestAnimationFrame(() => setDark(window.localStorage.getItem("vibe-theme") === "dark"));
+    const themeFrame = requestAnimationFrame(() => {
+      setDark(window.localStorage.getItem("vibe-theme") === "dark");
+      const standalone =
+        window.matchMedia("(display-mode: standalone)").matches ||
+        Boolean((window.navigator as { standalone?: boolean }).standalone);
+      setIsInstalled(standalone);
+      const ua = window.navigator.userAgent;
+      setIsIos(/iPad|iPhone|iPod/.test(ua) && !(window as unknown as { MSStream?: unknown }).MSStream);
+      if ("Notification" in window) {
+        setNotificationPermission(window.Notification.permission);
+      }
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("tab") === "requests") setSidebarTab("requests");
+      if (params.get("action") === "new") setModal("new");
+    });
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker
+        .register("/sw.js")
+        .then((reg) => {
+          swRegRef.current = reg;
+        })
+        .catch(() => undefined);
+    }
+
+    const onBeforeInstall = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setIsInstalled(true);
+      setInstallPrompt(null);
+      setShowIosGuide(false);
+      showToast("VibeChat installed on your device!");
+    };
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    window.addEventListener("appinstalled", onAppInstalled);
+
     requestJson<{ conversations: Conversation[] }>("/api/conversations")
       .then(({ conversations: loaded }) => {
         if (!activeEffect) return;
@@ -220,6 +280,8 @@ export function ChatShell({ user: initialUser }: Props) {
     return () => {
       activeEffect = false;
       cancelAnimationFrame(themeFrame);
+      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener("appinstalled", onAppInstalled);
     };
   }, []);
 
@@ -303,6 +365,28 @@ export function ChatShell({ user: initialUser }: Props) {
     };
   }, [activeId, messageSearch, messageSearchKey]);
 
+  const showPushNotification = useCallback((title: string, body: string, tag = "vibechat-msg") => {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    if (window.Notification.permission !== "granted") return;
+    const cleanBody = getMediaPreviewLabel(body) || "New message";
+    const reg = swRegRef.current;
+    if (reg && "showNotification" in reg) {
+      void reg.showNotification(title, {
+        body: cleanBody,
+        icon: "/icon-192.png",
+        badge: "/icon-192.png",
+        tag,
+        data: { url: "/chat" },
+      } as NotificationOptions).catch(() => undefined);
+    } else {
+      try {
+        new window.Notification(title, { body: cleanBody, icon: "/icon-192.png", tag });
+      } catch {
+        // Ignore browser notification restrictions
+      }
+    }
+  }, []);
+
   const handleRealtimeEvent = useCallback((event: string, payload: Record<string, unknown>) => {
     if (event === "message:new") {
       const incoming = payload as unknown as Message;
@@ -310,6 +394,13 @@ export function ChatShell({ user: initialUser }: Props) {
       setMessages((items) => items.some((item) => item.id === incoming.id) ? items : [...items, incoming]);
       if (incoming.conversationId === activeId) {
         void requestJson(`/api/conversations/${incoming.conversationId}/read`, { method: "POST" }).catch(() => undefined);
+      }
+      if (document.hidden || incoming.conversationId !== activeId) {
+        showPushNotification(
+          incoming.sender.name ?? "New message",
+          incoming.body || (incoming.attachments.length ? "Sent an attachment" : "New message"),
+          `msg-${incoming.conversationId}`,
+        );
       }
       setConversations((items) => items.map((item) => item.id === incoming.conversationId
         ? {
@@ -360,16 +451,111 @@ export function ChatShell({ user: initialUser }: Props) {
         return { ...item, reactions: item.reactions.filter((entry) => !(entry.userId === reaction.userId && entry.emoji === reaction.emoji)) };
       }));
     }
-  }, [activeId, refreshConversations, user.id]);
+  }, [activeId, refreshConversations, showPushNotification, user.id]);
 
   const handleNotification = useCallback(() => {
     setUnreadNotifications((count) => count + 1);
+    if (document.hidden) {
+      showPushNotification("VibeChat", "You have a new notification.", "vibechat-notif");
+    }
     void refreshConversations();
-  }, [refreshConversations]);
+  }, [refreshConversations, showPushNotification]);
 
   const handleRequestChange = useCallback(() => {
     void refreshConversations();
   }, [refreshConversations]);
+
+  async function enablePushNotifications() {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      showToast("Push notifications are not supported on this browser.");
+      return;
+    }
+    try {
+      const perm = await window.Notification.requestPermission();
+      setNotificationPermission(perm);
+      if (perm === "granted") {
+        showPushNotification("VibeChat notifications enabled", "You'll get alerts for new messages and requests.", "vibechat-welcome");
+        showToast("Push notifications enabled!");
+      } else if (perm === "denied") {
+        showToast("Notifications blocked. Enable them in browser settings.");
+      }
+    } catch {
+      showToast("Could not request notification permission.");
+    }
+  }
+
+  async function triggerInstallApp() {
+    if (installPrompt) {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      if (choice.outcome === "accepted") {
+        setInstallPrompt(null);
+      }
+      return;
+    }
+    if (isIos) {
+      setShowIosGuide((value) => !value);
+      return;
+    }
+    showToast("Use your browser menu → Add to Home screen to create a shortcut.");
+  }
+
+  async function sendMediaToken(tokenBody: string) {
+    const targetConversationId = activeId;
+    if (!targetConversationId || !activeApproved || active?.blockedByMe || active?.blockedMe) return;
+    setEmojiOpen(false);
+    const tempId = `temp-${++optimisticSeq}`;
+    const nowIso = new Date().toISOString();
+    const optimisticMessage: Message = {
+      id: tempId,
+      conversationId: targetConversationId,
+      body: tokenBody,
+      senderId: user.id,
+      sender: { id: user.id, name: user.name, username: user.username, image: user.image },
+      createdAt: nowIso,
+      attachments: [],
+      reactions: [],
+      receipts: [],
+      pending: true,
+    };
+    setMessages((items) => [...items, optimisticMessage]);
+    setMessagesConversationId(targetConversationId);
+    setConversations((items) =>
+      items.map((item) =>
+        item.id === targetConversationId
+          ? {
+              ...item,
+              lastMessage: {
+                id: tempId,
+                body: tokenBody,
+                senderId: user.id,
+                senderName: user.name,
+                createdAt: nowIso,
+                attachments: [],
+              },
+            }
+          : item,
+      ),
+    );
+    try {
+      const result = await requestJson<{ message: Message }>(
+        `/api/conversations/${targetConversationId}/messages`,
+        {
+          method: "POST",
+          body: JSON.stringify({ body: tokenBody, attachments: [] }),
+        },
+      );
+      setMessages((items) => {
+        const exists = items.some((item) => item.id === result.message.id);
+        return items
+          .map((item) => (item.id === tempId ? (exists ? null : result.message) : item))
+          .filter((item): item is Message => Boolean(item));
+      });
+    } catch (cause) {
+      setMessages((items) => items.filter((item) => item.id !== tempId));
+      setError(cause instanceof Error ? cause.message : "Could not send.");
+    }
+  }
 
   const filteredMessages = useMemo(() => {
     if (!activeApproved) return [];
@@ -837,6 +1023,28 @@ export function ChatShell({ user: initialUser }: Props) {
             <ArrowRight size={14} />
           </button>
         ) : null}
+        {!isInstalled ? (
+          <div className="install-banner">
+            <div className="install-banner-copy">
+              <Smartphone size={15} />
+              <span><strong>Install VibeChat</strong><small>Add mobile shortcut &amp; fast alerts</small></span>
+            </div>
+            <button type="button" className="install-banner-btn" onClick={() => void triggerInstallApp()}>
+              <Download size={12} /> Install
+            </button>
+          </div>
+        ) : null}
+        {showIosGuide ? (
+          <div className="ios-guide">
+            Tap <strong>Share</strong> in Safari, then choose <strong>Add to Home Screen</strong> to install VibeChat.
+          </div>
+        ) : null}
+        {notificationPermission === "default" ? (
+          <button type="button" className="notify-banner" onClick={() => void enablePushNotifications()}>
+            <span><BellRing size={14} /> Enable push notifications for new chats</span>
+            <ArrowRight size={13} />
+          </button>
+        ) : null}
         <div className="conversations-heading">
           <div>
             <span className="section-eyebrow">YOUR SPACE</span>
@@ -871,7 +1079,7 @@ export function ChatShell({ user: initialUser }: Props) {
             const isOutgoingRequest = conversation.status === "PENDING" && conversation.requestedById === user.id;
             const previewText =
               conversation.status === "ACCEPTED"
-                ? conversation.lastMessage?.body || (conversation.lastMessage?.attachments.length ? "Shared a file" : "Start the conversation")
+                ? getMediaPreviewLabel(conversation.lastMessage?.body) || (conversation.lastMessage?.attachments.length ? "Shared a file" : "Start the conversation")
                 : isIncomingRequest
                   ? `@${conversation.member?.username ?? "user"} wants to chat`
                   : isOutgoingRequest
@@ -1036,11 +1244,39 @@ export function ChatShell({ user: initialUser }: Props) {
                             {!mine ? <Avatar name={message.sender.name} image={message.sender.image} small /> : null}
                             <div className="message-stack">
                               {message.replyTo && !message.deletedAt ? <div className="reply-quote"><span>{message.replyTo.sender.name ?? "Someone"}</span>{message.replyTo.body}</div> : null}
-                              {editing === message.id ? <div className="edit-message"><textarea value={editDraft} onChange={(event) => setEditDraft(event.target.value)} /><div><button onClick={() => setEditing("")}>Cancel</button><button onClick={() => void editMessage(message)}>Save</button></div></div> : <div className={`message-bubble${message.deletedAt ? " message-deleted" : ""}`}>
-                                {message.body ? <p>{message.body}</p> : null}
-                                {!message.deletedAt ? message.attachments.map((file) => <a className="attachment-card" href={`/api/attachments/${file.id}`} key={file.id} target="_blank" rel="noreferrer">{file.contentType.startsWith("image/") ? <ImagePlus size={17} /> : <FileText size={17} />}<span><strong>{file.fileName}</strong><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></span><ArrowDown size={15} /></a>) : null}
-                                {message.deletedAt ? <p className="deleted-copy">This message was deleted</p> : null}
-                              </div>}
+                              {editing === message.id ? <div className="edit-message"><textarea value={editDraft} onChange={(event) => setEditDraft(event.target.value)} /><div><button onClick={() => setEditing("")}>Cancel</button><button onClick={() => void editMessage(message)}>Save</button></div></div> : (() => {
+                                const media = !message.deletedAt ? parseMediaToken(message.body) : null;
+                                if (media?.kind === "sticker") {
+                                  return (
+                                    <div
+                                      className="message-sticker-card"
+                                      style={{ background: media.item.bg, color: media.item.accent, borderColor: `${media.item.accent}33` }}
+                                    >
+                                      <span className="sticker-card-emoji">{media.item.emoji}</span>
+                                      <strong>{media.item.label}</strong>
+                                    </div>
+                                  );
+                                }
+                                if (media?.kind === "gif") {
+                                  return (
+                                    <div
+                                      className="message-gif-card"
+                                      style={{ background: `linear-gradient(135deg, ${media.item.from}, ${media.item.to})` }}
+                                    >
+                                      <span className={`gif-card-emoji gif-anim-${media.item.animation}`}>{media.item.emoji}</span>
+                                      <strong>{media.item.label}</strong>
+                                      <em>GIF</em>
+                                    </div>
+                                  );
+                                }
+                                return (
+                                  <div className={`message-bubble${message.deletedAt ? " message-deleted" : ""}`}>
+                                    {message.body ? <p>{message.body}</p> : null}
+                                    {!message.deletedAt ? message.attachments.map((file) => <a className="attachment-card" href={`/api/attachments/${file.id}`} key={file.id} target="_blank" rel="noreferrer">{file.contentType.startsWith("image/") ? <ImagePlus size={17} /> : <FileText size={17} />}<span><strong>{file.fileName}</strong><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></span><ArrowDown size={15} /></a>) : null}
+                                    {message.deletedAt ? <p className="deleted-copy">This message was deleted</p> : null}
+                                  </div>
+                                );
+                              })()}
                               {!message.deletedAt ? <div className="message-meta"><time>{formatTime(message.createdAt)}</time>{message.editedAt ? <span>edited</span> : null}{mine ? <span className="receipt-icon" title={message.pending ? "Sending" : receipt?.readAt ? "Read" : receipt?.deliveredAt ? "Delivered" : "Sent"}>{message.pending ? <Clock size={12} /> : receipt?.readAt ? <CheckCheck size={14} /> : receipt?.deliveredAt ? <CheckCheck size={14} /> : <Check size={14} />}</span> : null}</div> : null}
                               {message.reactions.length ? <div className="reaction-list">{Array.from(new Set(message.reactions.map((reaction) => reaction.emoji))).map((emoji) => {
                                 const reactions = message.reactions.filter((reaction) => reaction.emoji === emoji);
@@ -1069,7 +1305,23 @@ export function ChatShell({ user: initialUser }: Props) {
                   <label className="composer-icon" aria-label="Attach files"><Paperclip size={19} /><input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => void handleFiles(event)} /></label>
                   <textarea ref={inputRef} rows={1} disabled={active.blockedByMe || active.blockedMe} placeholder={active.blockedByMe || active.blockedMe ? "Messaging is unavailable" : `Write something to ${partner.name?.split(" ")[0] ?? "them"}...`} value={draft} onChange={(event) => onDraftChange(event.target.value)} onKeyDown={handleComposerKey} maxLength={5000} />
                   <div className="composer-tools">
-                    <div className="emoji-anchor"><button type="button" className={`composer-icon${emojiOpen ? " active-tool" : ""}`} onClick={() => setEmojiOpen((value) => !value)} aria-label="Choose an emoji"><Smile size={19} /></button>{emojiOpen ? <div className="emoji-picker">{["😊", "😂", "🥰", "❤️", "👍", "✨", "🎉", "👀"].map((emoji) => <button key={emoji} type="button" onClick={() => { setDraft((value) => `${value}${emoji}`); inputRef.current?.focus(); }}>{emoji}</button>)}</div> : null}</div>
+                    <div className="emoji-anchor">
+                      <button type="button" className={`composer-icon${emojiOpen ? " active-tool" : ""}`} onClick={() => setEmojiOpen((value) => !value)} aria-label="Emoji, GIFs, and Stickers"><Smile size={19} /></button>
+                      {emojiOpen ? (
+                        <EmojiGifStickerPicker
+                          onSelectEmoji={(emoji) => {
+                            setDraft((value) => `${value}${emoji}`);
+                            inputRef.current?.focus();
+                          }}
+                          onSelectSticker={(sticker: StickerItem) => {
+                            void sendMediaToken(formatStickerToken(sticker.id));
+                          }}
+                          onSelectGif={(gif: GifItem) => {
+                            void sendMediaToken(formatGifToken(gif.id));
+                          }}
+                        />
+                      ) : null}
+                    </div>
                     <button className={`send-button${draft.trim() || pendingFiles.length ? " send-ready" : ""}`} type="submit" disabled={sending || active.blockedByMe || active.blockedMe || (!draft.trim() && !pendingFiles.length)} aria-label="Send message">{sending ? <LoaderCircle className="spin" size={17} /> : <Send size={17} />}</button>
                   </div>
                 </form>
@@ -1139,7 +1391,7 @@ export function ChatShell({ user: initialUser }: Props) {
               </div>
             );
           }) : null}{searchingUsers ? <div className="result-empty">Looking up @{newQuery.trim().replace(/^@+/, "")}...</div> : newQuery.trim().replace(/^@+/, "").length >= 3 && !users.length ? <div className="result-empty">No user found with that exact username. Check spelling and try again.</div> : null}</div></div>
-            : modal === "profile" ? <form className="profile-form" onSubmit={(event) => void saveProfile(event)}><div className="profile-preview"><Avatar name={user.name} image={user.image} /><span><strong>{user.email}</strong><small>{user.username ? `@${user.username}` : "Choose a username so people can find you"}</small></span></div><label htmlFor="profile-name">Display name</label><input id="profile-name" minLength={2} maxLength={60} required value={profileName} onChange={(event) => setProfileName(event.target.value)} /><label htmlFor="profile-username">Username</label><input id="profile-username" minLength={3} maxLength={24} required pattern="^@?[a-zA-Z0-9_]{3,24}$" title="3–24 characters: letters, numbers, or underscores" placeholder="your_username" value={profileUsername} onChange={(event) => setProfileUsername(event.target.value)} /><label htmlFor="profile-bio">A little about you</label><textarea id="profile-bio" maxLength={240} value={profileBio} onChange={(event) => setProfileBio(event.target.value)} placeholder="What are you into lately?" /><div className="profile-options"><span><span className="theme-option-icon">◐</span><span><strong>Appearance</strong><small>{dark ? "Dark mode" : "Light mode"}</small></span></span><button type="button" className={`toggle-switch${dark ? " toggle-on" : ""}`} onClick={changeTheme} aria-label="Toggle dark mode"><i /></button></div><button className="submit-button" disabled={profileBusy}>{profileBusy ? <LoaderCircle className="spin" size={17} /> : "Save changes"}<ArrowRight size={17} /></button></form>
+            : modal === "profile" ? <form className="profile-form" onSubmit={(event) => void saveProfile(event)}><div className="profile-preview"><Avatar name={user.name} image={user.image} /><span><strong>{user.email}</strong><small>{user.username ? `@${user.username}` : "Choose a username so people can find you"}</small></span></div><label htmlFor="profile-name">Display name</label><input id="profile-name" minLength={2} maxLength={60} required value={profileName} onChange={(event) => setProfileName(event.target.value)} /><label htmlFor="profile-username">Username</label><input id="profile-username" minLength={3} maxLength={24} required pattern="^@?[a-zA-Z0-9_]{3,24}$" title="3–24 characters: letters, numbers, or underscores" placeholder="your_username" value={profileUsername} onChange={(event) => setProfileUsername(event.target.value)} /><label htmlFor="profile-bio">A little about you</label><textarea id="profile-bio" maxLength={240} value={profileBio} onChange={(event) => setProfileBio(event.target.value)} placeholder="What are you into lately?" /><div className="profile-options"><span><span className="theme-option-icon">◐</span><span><strong>Appearance</strong><small>{dark ? "Dark mode" : "Light mode"}</small></span></span><button type="button" className={`toggle-switch${dark ? " toggle-on" : ""}`} onClick={changeTheme} aria-label="Toggle dark mode"><i /></button></div><div className="profile-options"><span><span className="theme-option-icon"><BellRing size={15} /></span><span><strong>Push notifications</strong><small>{notificationPermission === "granted" ? "Enabled" : notificationPermission === "denied" ? "Blocked in browser" : "Off"}</small></span></span><button type="button" className="text-button" onClick={() => { if (notificationPermission === "granted") { showPushNotification("VibeChat Test", "Push notifications are working!", "vibechat-test"); showToast("Test notification sent."); } else { void enablePushNotifications(); } }}>{notificationPermission === "granted" ? "Test" : "Enable"}</button></div>{!isInstalled ? <div className="profile-options"><span><span className="theme-option-icon"><Smartphone size={15} /></span><span><strong>Install on mobile</strong><small>Create home screen shortcut</small></span></span><button type="button" className="text-button" onClick={() => void triggerInstallApp()}><Download size={13} /> Install</button></div> : null}<button className="submit-button" disabled={profileBusy}>{profileBusy ? <LoaderCircle className="spin" size={17} /> : "Save changes"}<ArrowRight size={17} /></button></form>
               : <div className="notification-panel">{notifications.length ? notifications.map((notification) => {
                 const label =
                   notification.type === "chat_request"
