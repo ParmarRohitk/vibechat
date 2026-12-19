@@ -43,9 +43,28 @@ export async function GET(request: Request, { params }: RouteContext) {
   if (cursor && !Number.isFinite(Date.parse(cursor))) {
     return errorResponse("Invalid message cursor.");
   }
+
+  const now = new Date();
+  const expired = await prisma.message.findMany({
+    where: { conversationId, expiresAt: { lte: now }, deletedAt: null },
+    select: { id: true },
+    take: 200,
+  });
+  if (expired.length) {
+    const expiredIds = expired.map((m) => m.id);
+    await Promise.all([
+      prisma.attachment.deleteMany({ where: { messageId: { in: expiredIds } } }),
+      prisma.message.updateMany({
+        where: { id: { in: expiredIds } },
+        data: { body: "", deletedAt: now, editedAt: null, expiresAt: null },
+      }),
+    ]);
+  }
+
   const messages = await prisma.message.findMany({
     where: {
       conversationId,
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
       ...(cursor ? { createdAt: { lt: new Date(cursor) } } : {}),
       ...(search
         ? {
@@ -123,6 +142,8 @@ export async function POST(request: Request, { params }: RouteContext) {
   let allowed = false;
   let conversation: {
     status: string;
+    disappearMode: "OFF" | "AFTER_SEEN" | "TIMER";
+    disappearSeconds: number | null;
     members: {
       userId: string;
       user: {
@@ -143,6 +164,8 @@ export async function POST(request: Request, { params }: RouteContext) {
         where: { id: conversationId },
         select: {
           status: true,
+          disappearMode: true,
+          disappearSeconds: true,
           members: {
             select: {
               userId: true,
@@ -193,12 +216,18 @@ export async function POST(request: Request, { params }: RouteContext) {
     return errorResponse("The message you're replying to wasn't found.");
   }
 
+  const expiresAt =
+    conversation.disappearMode === "TIMER" && conversation.disappearSeconds
+      ? new Date(Date.now() + conversation.disappearSeconds * 1000)
+      : null;
+
   const created = await prisma.message.create({
     data: {
       conversationId,
       senderId: session.user.id,
       body: parsed.data.body,
       replyToId: parsed.data.replyToId,
+      expiresAt,
     },
     select: {
       id: true,
@@ -208,6 +237,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       createdAt: true,
       editedAt: true,
       deletedAt: true,
+      expiresAt: true,
     },
   });
 

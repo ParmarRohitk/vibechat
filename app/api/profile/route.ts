@@ -9,7 +9,19 @@ const schema = z.object({
   name: z.string().trim().min(2).max(60),
   username: usernameSchema.optional(),
   bio: z.string().trim().max(240).optional().default(""),
-  image: z.string().url().max(2048).nullable().optional(),
+  image: z
+    .string()
+    .url()
+    .max(2048)
+    .refine((value) => {
+      try {
+        return new URL(value).protocol === "https:";
+      } catch {
+        return false;
+      }
+    }, "Profile image URL must use https.")
+    .nullable()
+    .optional(),
 });
 
 export async function GET() {

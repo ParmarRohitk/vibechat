@@ -1,5 +1,4 @@
 import { auth } from "@/lib/auth";
-import { getConversationMembership } from "@/lib/conversations";
 import { errorResponse } from "@/lib/http";
 import { prisma } from "@/lib/prisma";
 import { conversationChannel, getPusher } from "@/lib/realtime";
@@ -10,7 +9,14 @@ export async function POST(_request: Request, { params }: RouteContext) {
   const session = await auth();
   if (!session?.user?.id) return errorResponse("Sign in required.", 401);
   const { conversationId } = await params;
-  const membership = await getConversationMembership(conversationId, session.user.id);
+
+  const membership = await prisma.conversationMember.findUnique({
+    where: { userId_conversationId: { userId: session.user.id, conversationId } },
+    select: {
+      id: true,
+      conversation: { select: { status: true, disappearMode: true } },
+    },
+  });
   if (!membership) {
     return errorResponse("Conversation not found.", 404);
   }
@@ -33,14 +39,58 @@ export async function POST(_request: Request, { params }: RouteContext) {
       data: { readAt },
     }),
   ]);
+
+  let purgedIds: string[] = [];
+  const purgeReason = membership.conversation.disappearMode === "AFTER_SEEN" ? "after_seen" : "timer";
+  const toPurge = await prisma.message.findMany({
+    where: {
+      conversationId,
+      deletedAt: null,
+      ...(membership.conversation.disappearMode === "AFTER_SEEN"
+        ? {
+            OR: [
+              { senderId: { not: session.user.id } },
+              { expiresAt: { lte: readAt } },
+            ],
+          }
+        : { expiresAt: { lte: readAt } }),
+    },
+    select: { id: true },
+    take: 200,
+  });
+
+  if (toPurge.length) {
+    purgedIds = toPurge.map((m) => m.id);
+    await Promise.all([
+      prisma.attachment.deleteMany({ where: { messageId: { in: purgedIds } } }),
+      prisma.message.updateMany({
+        where: { id: { in: purgedIds } },
+        data: { body: "", deletedAt: readAt, editedAt: null, expiresAt: null },
+      }),
+    ]);
+  }
+
   try {
-    await getPusher().trigger(conversationChannel(conversationId), "receipt:read", {
-      userId: session.user.id,
-      readAt,
-    });
+    const realtime = getPusher();
+    const events: Promise<unknown>[] = [
+      realtime.trigger(conversationChannel(conversationId), "receipt:read", {
+        userId: session.user.id,
+        readAt,
+      }),
+    ];
+    if (purgedIds.length) {
+      events.push(
+        realtime.trigger(conversationChannel(conversationId), "messages:purged", {
+          conversationId,
+          messageIds: purgedIds,
+          reason: purgeReason,
+        }),
+      );
+    }
+    await Promise.all(events);
   } catch (error) {
     console.error("Messages were marked read but realtime delivery failed", error);
-    return Response.json({ readAt, realtimeUnavailable: true });
+    return Response.json({ readAt, purgedIds, realtimeUnavailable: true });
   }
-  return Response.json({ readAt });
+  return Response.json({ readAt, purgedIds });
 }

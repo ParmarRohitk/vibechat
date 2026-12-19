@@ -2,6 +2,7 @@ import { auth } from "@/lib/auth";
 import { getConversationMembership, isBlockedBetween } from "@/lib/conversations";
 import { errorResponse } from "@/lib/http";
 import { prisma } from "@/lib/prisma";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { getPusher } from "@/lib/realtime";
 import { z } from "zod";
 
@@ -14,6 +15,9 @@ const actionSchema = z.object({
 export async function POST(request: Request, { params }: RouteContext) {
   const session = await auth();
   if (!session?.user?.id) return errorResponse("Sign in required.", 401);
+  if (!(await checkRateLimit(`conv-req-action:${session.user.id}`, 60, 15 * 60 * 1000))) {
+    return errorResponse("Too many actions. Try again shortly.", 429);
+  }
   const { conversationId } = await params;
 
   const parsed = actionSchema.safeParse(await request.json().catch(() => null));

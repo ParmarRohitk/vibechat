@@ -419,6 +419,21 @@ a { color: inherit; text-decoration: none; }
 .admin-danger-btn:hover:not(:disabled) { background: #ffe4e6; }
 .admin-empty { padding: 32px; text-align: center; color: var(--muted); font-size: 11px; }
 
+.disappear-badge { height: 30px; display: inline-flex; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted-dark); font-size: 10px; font-weight: 650; cursor: pointer; white-space: nowrap; }
+.disappear-badge:hover { background: var(--surface-soft); color: var(--ink); }
+.disappear-badge-active { border-color: #c5cdf6; background: var(--accent-soft); color: var(--accent-dark); }
+.disappear-options { display: flex; flex-direction: column; gap: 8px; }
+.disappear-option { display: flex; flex-direction: column; gap: 3px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); text-align: left; cursor: pointer; transition: border-color .15s, background .15s; }
+.disappear-option strong { font-size: 11px; color: var(--ink); }
+.disappear-option small { font-size: 10px; color: var(--muted-dark); line-height: 1.45; }
+.disappear-option-active { border-color: var(--accent); background: var(--accent-soft); }
+.timer-picker { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.timer-picker label { font-size: 10px; font-weight: 650; color: var(--muted-dark); }
+.timer-picker input { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 11px; }
+.timer-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.timer-preset { height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--muted-dark); font-size: 10px; font-weight: 650; cursor: pointer; }
+.timer-preset-active { border-color: var(--accent); background: var(--accent); color: #fff; }
+
 @media (max-width: 980px) {
   .chat-app { grid-template-columns: 290px minmax(0, 1fr); }
   .header-search { width: 145px; }

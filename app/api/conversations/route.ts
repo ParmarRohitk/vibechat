@@ -2,6 +2,7 @@ import { auth } from "@/lib/auth";
 import { isBlockedBetween } from "@/lib/conversations";
 import { errorResponse } from "@/lib/http";
 import { prisma } from "@/lib/prisma";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { getPusher } from "@/lib/realtime";
 import { usernameSchema } from "@/lib/username";
 import { z } from "zod";
@@ -85,6 +86,8 @@ export async function GET(request: Request) {
       id: conversation.id,
       status: conversation.status,
       requestedById: conversation.requestedById,
+      disappearMode: conversation.disappearMode,
+      disappearSeconds: conversation.disappearSeconds,
       updatedAt: conversation.updatedAt,
       member: other?.user ?? null,
       lastMessage: latest
@@ -108,6 +111,9 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await auth();
   if (!session?.user?.id) return errorResponse("Sign in required.", 401);
+  if (!(await checkRateLimit(`conv-req:${session.user.id}`, 30, 60 * 60 * 1000))) {
+    return errorResponse("Too many chat requests. Try again later.", 429);
+  }
   const parsed = createSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return errorResponse(parsed.error.issues[0]?.message ?? "Enter a valid username.");

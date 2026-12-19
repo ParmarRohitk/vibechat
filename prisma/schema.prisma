@@ -83,14 +83,22 @@ enum ConversationStatus {
   DECLINED
 }
 
+enum DisappearMode {
+  OFF
+  AFTER_SEEN
+  TIMER
+}
+
 model Conversation {
-  id            String               @id @default(cuid())
-  status        ConversationStatus   @default(ACCEPTED)
-  requestedById String?
-  createdAt     DateTime             @default(now())
-  updatedAt     DateTime             @updatedAt
-  members       ConversationMember[]
-  messages      Message[]
+  id               String               @id @default(cuid())
+  status           ConversationStatus   @default(ACCEPTED)
+  requestedById    String?
+  disappearMode    DisappearMode        @default(OFF)
+  disappearSeconds Int?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+  members          ConversationMember[]
+  messages         Message[]
 
   @@index([status, updatedAt])
   @@index([updatedAt])
@@ -118,6 +126,7 @@ model Message {
   createdAt      DateTime          @default(now())
   editedAt       DateTime?
   deletedAt      DateTime?
+  expiresAt      DateTime?
   replyToId      String?
   conversation   Conversation      @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User              @relation(fields: [senderId], references: [id], onDelete: Cascade)
@@ -129,6 +138,7 @@ model Message {
 
   @@index([conversationId, createdAt])
   @@index([senderId, createdAt])
+  @@index([expiresAt])
 }
 
 model MessageReceipt {

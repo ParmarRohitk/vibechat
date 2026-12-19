@@ -194,8 +194,8 @@ export function ChatShell({ user: initialUser }: Props) {
       current && data.conversations.some((conversation) => conversation.id === current)
         ? current
         : data.conversations.find((conversation) => conversation.status === "ACCEPTED")?.id ??
-          data.conversations[0]?.id ??
-          "",
+        data.conversations[0]?.id ??
+        "",
     );
   }, []);
 
@@ -208,8 +208,8 @@ export function ChatShell({ user: initialUser }: Props) {
         setConversations(loaded);
         setActiveId(
           loaded.find((conversation) => conversation.status === "ACCEPTED")?.id ??
-            loaded[0]?.id ??
-            "",
+          loaded[0]?.id ??
+          "",
         );
       })
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load conversations."))
@@ -313,10 +313,10 @@ export function ChatShell({ user: initialUser }: Props) {
       }
       setConversations((items) => items.map((item) => item.id === incoming.conversationId
         ? {
-            ...item,
-            lastMessage: { id: incoming.id, body: incoming.body, senderId: incoming.senderId, senderName: incoming.sender.name ?? "Someone", createdAt: incoming.createdAt, attachments: incoming.attachments.map(({ id, fileName }) => ({ id, fileName })) },
-            unreadCount: item.id === activeId ? 0 : item.unreadCount + 1,
-          }
+          ...item,
+          lastMessage: { id: incoming.id, body: incoming.body, senderId: incoming.senderId, senderName: incoming.sender.name ?? "Someone", createdAt: incoming.createdAt, attachments: incoming.attachments.map(({ id, fileName }) => ({ id, fileName })) },
+          unreadCount: item.id === activeId ? 0 : item.unreadCount + 1,
+        }
         : item));
     } else if (event === "conversation:deleted") {
       if (payload.conversationId === activeId) {
@@ -430,16 +430,16 @@ export function ChatShell({ user: initialUser }: Props) {
       items.map((item) =>
         item.id === targetConversationId
           ? {
-              ...item,
-              lastMessage: {
-                id: tempId,
-                body: text,
-                senderId: user.id,
-                senderName: user.name,
-                createdAt: nowIso,
-                attachments: optimisticMessage.attachments.map(({ id, fileName }) => ({ id, fileName })),
-              },
-            }
+            ...item,
+            lastMessage: {
+              id: tempId,
+              body: text,
+              senderId: user.id,
+              senderName: user.name,
+              createdAt: nowIso,
+              attachments: optimisticMessage.attachments.map(({ id, fileName }) => ({ id, fileName })),
+            },
+          }
           : item,
       ),
     );
@@ -476,16 +476,16 @@ export function ChatShell({ user: initialUser }: Props) {
         items.map((item) =>
           item.id === targetConversationId
             ? {
-                ...item,
-                lastMessage: {
-                  id: result.message.id,
-                  body: result.message.body,
-                  senderId: user.id,
-                  senderName: user.name,
-                  createdAt: result.message.createdAt,
-                  attachments: result.message.attachments.map(({ id, fileName }) => ({ id, fileName })),
-                },
-              }
+              ...item,
+              lastMessage: {
+                id: result.message.id,
+                body: result.message.body,
+                senderId: user.id,
+                senderName: user.name,
+                createdAt: result.message.createdAt,
+                attachments: result.message.attachments.map(({ id, fileName }) => ({ id, fileName })),
+              },
+            }
             : item,
         ),
       );
@@ -796,14 +796,14 @@ export function ChatShell({ user: initialUser }: Props) {
       <aside className={`sidebar${mobileChat ? " sidebar-hidden-mobile" : ""}`}>
         <div className="sidebar-top">
           <a className="brand-lockup chat-brand" href="/chat"><span className="brand-mark"><MessageCircle size={19} fill="currentColor" /></span><span>vibe<span className="brand-light">chat</span></span></a>
-              <button className="icon-button subtle" onClick={() => {
-                setModal("notifications");
-                void requestJson<{ notifications: NotificationItem[]; unreadCount: number }>("/api/notifications")
-                  .then(({ notifications: items }) => setNotifications(items))
-                  .then(() => requestJson("/api/notifications", { method: "POST" }))
-                  .then(() => setUnreadNotifications(0))
-                  .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load notifications."));
-              }} aria-label="Notifications"><Bell size={18} />{unreadNotifications > 0 ? <i className="notification-dot" /> : null}</button>
+          <button className="icon-button subtle" onClick={() => {
+            setModal("notifications");
+            void requestJson<{ notifications: NotificationItem[]; unreadCount: number }>("/api/notifications")
+              .then(({ notifications: items }) => setNotifications(items))
+              .then(() => requestJson("/api/notifications", { method: "POST" }))
+              .then(() => setUnreadNotifications(0))
+              .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load notifications."));
+          }} aria-label="Notifications"><Bell size={18} />{unreadNotifications > 0 ? <i className="notification-dot" /> : null}</button>
         </div>
         <div className="profile-strip">
           <Avatar name={user.name} image={user.image} />
@@ -1018,64 +1018,64 @@ export function ChatShell({ user: initialUser }: Props) {
               </div>
             </div>
           ) : (
-          <>
-          <div className="chat-content">
-            <div className="conversation-note"><span className="note-line" /><span><MessageCircle size={13} /> JUST BETWEEN YOU TWO</span><span className="note-line" /></div>
-            {active.blockedByMe || active.blockedMe ? <div className="blocked-notice">{active.blockedByMe ? "You blocked this person." : "This person has blocked you."} {active.blockedByMe ? <button onClick={() => void toggleBlock()}>Unblock</button> : null}</div> : null}
-            {messageError?.conversationId === activeId || error ? <div className="inline-error" role="alert"><span>{messageError?.conversationId === activeId ? messageError.message : error}</span><button onClick={() => { setMessageError(null); setError(""); }} aria-label="Dismiss error"><X size={15} /></button></div> : null}
-            <div className="message-scroll" ref={messageScrollRef}>
-              {loadingMessages || searchingMessages ? <div className="message-loading"><i /><i /><i /></div> : groupedMessages.length ? <>
-                {!messageSearch && hasMoreMessages ? <button className="load-earlier-button" onClick={() => void loadEarlierMessages()}>Load earlier messages</button> : null}
-                {groupedMessages.map((group) => (
-                <div className="message-day" key={group.date}>
-                  <span className="day-divider">{formatDay(group.date)}</span>
-                  {group.messages.map((message) => {
-                    const mine = message.senderId === user.id;
-                    const receipt = message.receipts.find((item) => item.userId !== user.id);
-                    return <article className={`message-row${mine ? " message-mine" : ""}`} key={message.id}>
-                      {!mine ? <Avatar name={message.sender.name} image={message.sender.image} small /> : null}
-                      <div className="message-stack">
-                        {message.replyTo && !message.deletedAt ? <div className="reply-quote"><span>{message.replyTo.sender.name ?? "Someone"}</span>{message.replyTo.body}</div> : null}
-                        {editing === message.id ? <div className="edit-message"><textarea value={editDraft} onChange={(event) => setEditDraft(event.target.value)} /><div><button onClick={() => setEditing("")}>Cancel</button><button onClick={() => void editMessage(message)}>Save</button></div></div> : <div className={`message-bubble${message.deletedAt ? " message-deleted" : ""}`}>
-                          {message.body ? <p>{message.body}</p> : null}
-                          {!message.deletedAt ? message.attachments.map((file) => <a className="attachment-card" href={`/api/attachments/${file.id}`} key={file.id} target="_blank" rel="noreferrer">{file.contentType.startsWith("image/") ? <ImagePlus size={17} /> : <FileText size={17} />}<span><strong>{file.fileName}</strong><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></span><ArrowDown size={15} /></a>) : null}
-                          {message.deletedAt ? <p className="deleted-copy">This message was deleted</p> : null}
-                        </div>}
-                        {!message.deletedAt ? <div className="message-meta"><time>{formatTime(message.createdAt)}</time>{message.editedAt ? <span>edited</span> : null}{mine ? <span className="receipt-icon" title={message.pending ? "Sending" : receipt?.readAt ? "Read" : receipt?.deliveredAt ? "Delivered" : "Sent"}>{message.pending ? <Clock size={12} /> : receipt?.readAt ? <CheckCheck size={14} /> : receipt?.deliveredAt ? <CheckCheck size={14} /> : <Check size={14} />}</span> : null}</div> : null}
-                        {message.reactions.length ? <div className="reaction-list">{Array.from(new Set(message.reactions.map((reaction) => reaction.emoji))).map((emoji) => {
-                          const reactions = message.reactions.filter((reaction) => reaction.emoji === emoji);
-                          return <button className={reactions.some((reaction) => reaction.userId === user.id) ? "reaction-active" : ""} key={emoji} onClick={() => void toggleReaction(message, emoji)}>{emoji} <span>{reactions.length}</span></button>;
-                        })}</div> : null}
+            <>
+              <div className="chat-content">
+                <div className="conversation-note"><span className="note-line" /><span><MessageCircle size={13} /> JUST BETWEEN YOU TWO</span><span className="note-line" /></div>
+                {active.blockedByMe || active.blockedMe ? <div className="blocked-notice">{active.blockedByMe ? "You blocked this person." : "This person has blocked you."} {active.blockedByMe ? <button onClick={() => void toggleBlock()}>Unblock</button> : null}</div> : null}
+                {messageError?.conversationId === activeId || error ? <div className="inline-error" role="alert"><span>{messageError?.conversationId === activeId ? messageError.message : error}</span><button onClick={() => { setMessageError(null); setError(""); }} aria-label="Dismiss error"><X size={15} /></button></div> : null}
+                <div className="message-scroll" ref={messageScrollRef}>
+                  {loadingMessages || searchingMessages ? <div className="message-loading"><i /><i /><i /></div> : groupedMessages.length ? <>
+                    {!messageSearch && hasMoreMessages ? <button className="load-earlier-button" onClick={() => void loadEarlierMessages()}>Load earlier messages</button> : null}
+                    {groupedMessages.map((group) => (
+                      <div className="message-day" key={group.date}>
+                        <span className="day-divider">{formatDay(group.date)}</span>
+                        {group.messages.map((message) => {
+                          const mine = message.senderId === user.id;
+                          const receipt = message.receipts.find((item) => item.userId !== user.id);
+                          return <article className={`message-row${mine ? " message-mine" : ""}`} key={message.id}>
+                            {!mine ? <Avatar name={message.sender.name} image={message.sender.image} small /> : null}
+                            <div className="message-stack">
+                              {message.replyTo && !message.deletedAt ? <div className="reply-quote"><span>{message.replyTo.sender.name ?? "Someone"}</span>{message.replyTo.body}</div> : null}
+                              {editing === message.id ? <div className="edit-message"><textarea value={editDraft} onChange={(event) => setEditDraft(event.target.value)} /><div><button onClick={() => setEditing("")}>Cancel</button><button onClick={() => void editMessage(message)}>Save</button></div></div> : <div className={`message-bubble${message.deletedAt ? " message-deleted" : ""}`}>
+                                {message.body ? <p>{message.body}</p> : null}
+                                {!message.deletedAt ? message.attachments.map((file) => <a className="attachment-card" href={`/api/attachments/${file.id}`} key={file.id} target="_blank" rel="noreferrer">{file.contentType.startsWith("image/") ? <ImagePlus size={17} /> : <FileText size={17} />}<span><strong>{file.fileName}</strong><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></span><ArrowDown size={15} /></a>) : null}
+                                {message.deletedAt ? <p className="deleted-copy">This message was deleted</p> : null}
+                              </div>}
+                              {!message.deletedAt ? <div className="message-meta"><time>{formatTime(message.createdAt)}</time>{message.editedAt ? <span>edited</span> : null}{mine ? <span className="receipt-icon" title={message.pending ? "Sending" : receipt?.readAt ? "Read" : receipt?.deliveredAt ? "Delivered" : "Sent"}>{message.pending ? <Clock size={12} /> : receipt?.readAt ? <CheckCheck size={14} /> : receipt?.deliveredAt ? <CheckCheck size={14} /> : <Check size={14} />}</span> : null}</div> : null}
+                              {message.reactions.length ? <div className="reaction-list">{Array.from(new Set(message.reactions.map((reaction) => reaction.emoji))).map((emoji) => {
+                                const reactions = message.reactions.filter((reaction) => reaction.emoji === emoji);
+                                return <button className={reactions.some((reaction) => reaction.userId === user.id) ? "reaction-active" : ""} key={emoji} onClick={() => void toggleReaction(message, emoji)}>{emoji} <span>{reactions.length}</span></button>;
+                              })}</div> : null}
+                            </div>
+                            <div className="message-actions">
+                              {!message.deletedAt && !message.pending ? <>
+                                <button aria-label="React with a heart" onClick={() => void toggleReaction(message, "❤️")}>♥</button>
+                                <button aria-label="Reply to message" onClick={() => { setReply(message); inputRef.current?.focus(); }}><ArrowLeft size={14} /></button>
+                                {mine ? <div className="menu-anchor"><button aria-label="More message actions" onClick={() => setMessageMenu((current) => current === message.id ? "" : message.id)}><MoreHorizontal size={15} /></button>{messageMenu === message.id ? <div className="action-menu message-action-menu"><button onClick={() => { setEditing(message.id); setEditDraft(message.body); setMessageMenu(""); }}>Edit message</button><button className="danger-menu-item" onClick={() => { setMessageMenu(""); void deleteMessage(message); }}><Trash2 size={13} />Delete message</button></div> : null}</div> : null}
+                              </> : null}
+                            </div>
+                          </article>;
+                        })}
                       </div>
-                      <div className="message-actions">
-                        {!message.deletedAt && !message.pending ? <>
-                          <button aria-label="React with a heart" onClick={() => void toggleReaction(message, "❤️")}>♥</button>
-                          <button aria-label="Reply to message" onClick={() => { setReply(message); inputRef.current?.focus(); }}><ArrowLeft size={14} /></button>
-                          {mine ? <div className="menu-anchor"><button aria-label="More message actions" onClick={() => setMessageMenu((current) => current === message.id ? "" : message.id)}><MoreHorizontal size={15} /></button>{messageMenu === message.id ? <div className="action-menu message-action-menu"><button onClick={() => { setEditing(message.id); setEditDraft(message.body); setMessageMenu(""); }}>Edit message</button><button className="danger-menu-item" onClick={() => { setMessageMenu(""); void deleteMessage(message); }}><Trash2 size={13} />Delete message</button></div> : null}</div> : null}
-                        </> : null}
-                      </div>
-                    </article>;
-                  })}
+                    ))}</> : <div className="empty-messages"><div className="empty-illustration"><MessageCircle size={29} /></div><h2>{messageSearch ? "No messages found" : "The best conversations start somewhere."}</h2><p>{messageSearch ? "Try another word or phrase." : `Send ${partner.name?.split(" ")[0] ?? "them"} a little hello.`}</p>{!messageSearch ? <button onClick={() => inputRef.current?.focus()}>Say hello <ArrowRight size={15} /></button> : null}</div>}
+                  <div ref={bottomRef} />
                 </div>
-              ))}</> : <div className="empty-messages"><div className="empty-illustration"><MessageCircle size={29} /></div><h2>{messageSearch ? "No messages found" : "The best conversations start somewhere."}</h2><p>{messageSearch ? "Try another word or phrase." : `Send ${partner.name?.split(" ")[0] ?? "them"} a little hello.`}</p>{!messageSearch ? <button onClick={() => inputRef.current?.focus()}>Say hello <ArrowRight size={15} /></button> : null}</div>}
-              <div ref={bottomRef} />
-            </div>
-          </div>
-          <div className="composer-wrap">
-            {typing ? <div className="typing-indicator"><span className="typing-dots"><i /><i /><i /></span>{typing} is typing</div> : null}
-            {reply ? <div className="reply-composer"><span><strong>Replying to {reply.sender.name}</strong>{reply.body}</span><button onClick={() => setReply(null)} aria-label="Cancel reply"><X size={16} /></button></div> : null}
-            {pendingFiles.length ? <div className="pending-files">{pendingFiles.map((file, index) => <span key={`${file.name}-${index}`}><Paperclip size={13} />{file.name}<button onClick={() => setPendingFiles((items) => items.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${file.name}`}><X size={13} /></button></span>)}</div> : null}
-            <form className={`composer${active.blockedByMe || active.blockedMe ? " composer-disabled" : ""}`} onSubmit={(event) => void sendMessage(event)}>
-              <label className="composer-icon" aria-label="Attach files"><Paperclip size={19} /><input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => void handleFiles(event)} /></label>
-              <textarea ref={inputRef} rows={1} disabled={active.blockedByMe || active.blockedMe} placeholder={active.blockedByMe || active.blockedMe ? "Messaging is unavailable" : `Write something to ${partner.name?.split(" ")[0] ?? "them"}...`} value={draft} onChange={(event) => onDraftChange(event.target.value)} onKeyDown={handleComposerKey} maxLength={5000} />
-              <div className="composer-tools">
-                <div className="emoji-anchor"><button type="button" className={`composer-icon${emojiOpen ? " active-tool" : ""}`} onClick={() => setEmojiOpen((value) => !value)} aria-label="Choose an emoji"><Smile size={19} /></button>{emojiOpen ? <div className="emoji-picker">{["😊", "😂", "🥰", "❤️", "👍", "✨", "🎉", "👀"].map((emoji) => <button key={emoji} type="button" onClick={() => { setDraft((value) => `${value}${emoji}`); inputRef.current?.focus(); }}>{emoji}</button>)}</div> : null}</div>
-                  <button className={`send-button${draft.trim() || pendingFiles.length ? " send-ready" : ""}`} type="submit" disabled={sending || active.blockedByMe || active.blockedMe || (!draft.trim() && !pendingFiles.length)} aria-label="Send message">{sending ? <LoaderCircle className="spin" size={17} /> : <Send size={17} />}</button>
               </div>
-            </form>
-            <div className="composer-footnote">Press <kbd>Enter</kbd> to send <span>·</span> <kbd>Shift + Enter</kbd> for a new line</div>
-          </div>
-          </>
+              <div className="composer-wrap">
+                {typing ? <div className="typing-indicator"><span className="typing-dots"><i /><i /><i /></span>{typing} is typing</div> : null}
+                {reply ? <div className="reply-composer"><span><strong>Replying to {reply.sender.name}</strong>{reply.body}</span><button onClick={() => setReply(null)} aria-label="Cancel reply"><X size={16} /></button></div> : null}
+                {pendingFiles.length ? <div className="pending-files">{pendingFiles.map((file, index) => <span key={`${file.name}-${index}`}><Paperclip size={13} />{file.name}<button onClick={() => setPendingFiles((items) => items.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${file.name}`}><X size={13} /></button></span>)}</div> : null}
+                <form className={`composer${active.blockedByMe || active.blockedMe ? " composer-disabled" : ""}`} onSubmit={(event) => void sendMessage(event)}>
+                  <label className="composer-icon" aria-label="Attach files"><Paperclip size={19} /><input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => void handleFiles(event)} /></label>
+                  <textarea ref={inputRef} rows={1} disabled={active.blockedByMe || active.blockedMe} placeholder={active.blockedByMe || active.blockedMe ? "Messaging is unavailable" : `Write something to ${partner.name?.split(" ")[0] ?? "them"}...`} value={draft} onChange={(event) => onDraftChange(event.target.value)} onKeyDown={handleComposerKey} maxLength={5000} />
+                  <div className="composer-tools">
+                    <div className="emoji-anchor"><button type="button" className={`composer-icon${emojiOpen ? " active-tool" : ""}`} onClick={() => setEmojiOpen((value) => !value)} aria-label="Choose an emoji"><Smile size={19} /></button>{emojiOpen ? <div className="emoji-picker">{["😊", "😂", "🥰", "❤️", "👍", "✨", "🎉", "👀"].map((emoji) => <button key={emoji} type="button" onClick={() => { setDraft((value) => `${value}${emoji}`); inputRef.current?.focus(); }}>{emoji}</button>)}</div> : null}</div>
+                    <button className={`send-button${draft.trim() || pendingFiles.length ? " send-ready" : ""}`} type="submit" disabled={sending || active.blockedByMe || active.blockedMe || (!draft.trim() && !pendingFiles.length)} aria-label="Send message">{sending ? <LoaderCircle className="spin" size={17} /> : <Send size={17} />}</button>
+                  </div>
+                </form>
+                <div className="composer-footnote">Press <kbd>Enter</kbd> to send <span>·</span> <kbd>Shift + Enter</kbd> for a new line</div>
+              </div>
+            </>
           )}
         </> : <div className="no-chat">
           <div className="no-chat-top"><MessageCircle size={18} /> good things happen here</div>
@@ -1140,25 +1140,25 @@ export function ChatShell({ user: initialUser }: Props) {
             );
           }) : null}{searchingUsers ? <div className="result-empty">Looking up @{newQuery.trim().replace(/^@+/, "")}...</div> : newQuery.trim().replace(/^@+/, "").length >= 3 && !users.length ? <div className="result-empty">No user found with that exact username. Check spelling and try again.</div> : null}</div></div>
             : modal === "profile" ? <form className="profile-form" onSubmit={(event) => void saveProfile(event)}><div className="profile-preview"><Avatar name={user.name} image={user.image} /><span><strong>{user.email}</strong><small>{user.username ? `@${user.username}` : "Choose a username so people can find you"}</small></span></div><label htmlFor="profile-name">Display name</label><input id="profile-name" minLength={2} maxLength={60} required value={profileName} onChange={(event) => setProfileName(event.target.value)} /><label htmlFor="profile-username">Username</label><input id="profile-username" minLength={3} maxLength={24} required pattern="^@?[a-zA-Z0-9_]{3,24}$" title="3–24 characters: letters, numbers, or underscores" placeholder="your_username" value={profileUsername} onChange={(event) => setProfileUsername(event.target.value)} /><label htmlFor="profile-bio">A little about you</label><textarea id="profile-bio" maxLength={240} value={profileBio} onChange={(event) => setProfileBio(event.target.value)} placeholder="What are you into lately?" /><div className="profile-options"><span><span className="theme-option-icon">◐</span><span><strong>Appearance</strong><small>{dark ? "Dark mode" : "Light mode"}</small></span></span><button type="button" className={`toggle-switch${dark ? " toggle-on" : ""}`} onClick={changeTheme} aria-label="Toggle dark mode"><i /></button></div><button className="submit-button" disabled={profileBusy}>{profileBusy ? <LoaderCircle className="spin" size={17} /> : "Save changes"}<ArrowRight size={17} /></button></form>
-            : <div className="notification-panel">{notifications.length ? notifications.map((notification) => {
-              const label =
-                notification.type === "chat_request"
-                  ? "sent you a message request"
-                  : notification.type === "request_accepted"
-                    ? "approved your message request"
-                    : "sent you a message";
-              return (
-                <button className="notification-row" key={notification.id} onClick={() => {
-                  const conversationId = notification.payload.conversationId;
-                  if (conversationId) {
-                    setSidebarTab(notification.type === "chat_request" ? "requests" : "chats");
-                    setActiveId(conversationId);
-                    setMobileChat(true);
-                  }
-                  setModal(null);
-                }}><Avatar name={notification.actor?.name} image={notification.actor?.image} small /><span><strong>{notification.actor?.name ?? "Someone"} {label}</strong><small>{formatTime(notification.createdAt)}</small></span><i className={!notification.readAt ? "unread-mark" : ""} /></button>
-              );
-            }) : <><Bell size={22} /><strong>You&apos;re all caught up.</strong><span>New messages and requests will show up here.</span></>}<button className="text-button" onClick={() => setModal(null)}>Back to your conversations</button></div>}
+              : <div className="notification-panel">{notifications.length ? notifications.map((notification) => {
+                const label =
+                  notification.type === "chat_request"
+                    ? "sent you a message request"
+                    : notification.type === "request_accepted"
+                      ? "approved your message request"
+                      : "sent you a message";
+                return (
+                  <button className="notification-row" key={notification.id} onClick={() => {
+                    const conversationId = notification.payload.conversationId;
+                    if (conversationId) {
+                      setSidebarTab(notification.type === "chat_request" ? "requests" : "chats");
+                      setActiveId(conversationId);
+                      setMobileChat(true);
+                    }
+                    setModal(null);
+                  }}><Avatar name={notification.actor?.name} image={notification.actor?.image} small /><span><strong>{notification.actor?.name ?? "Someone"} {label}</strong><small>{formatTime(notification.createdAt)}</small></span><i className={!notification.readAt ? "unread-mark" : ""} /></button>
+                );
+              }) : <><Bell size={22} /><strong>You&apos;re all caught up.</strong><span>New messages and requests will show up here.</span></>}<button className="text-button" onClick={() => setModal(null)}>Back to your conversations</button></div>}
         </section>
       </div> : null}
       {toast ? <div className="toast-message"><CheckCircle2Icon />{toast}</div> : null}
