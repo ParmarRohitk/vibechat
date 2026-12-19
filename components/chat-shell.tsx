@@ -70,6 +70,7 @@ type Message = {
   createdAt: string;
   editedAt?: string | null;
   deletedAt?: string | null;
+  expiresAt?: string | null;
   replyTo?: { id: string; body: string; sender: { name: string | null } } | null;
   attachments: Attachment[];
   reactions: Reaction[];
@@ -80,6 +81,8 @@ type Conversation = {
   id: string;
   status: "PENDING" | "ACCEPTED" | "DECLINED";
   requestedById: string | null;
+  disappearMode?: "OFF" | "AFTER_SEEN" | "TIMER";
+  disappearSeconds?: number | null;
   updatedAt: string;
   member: User | null;
   lastMessage: { id: string; body: string; senderId: string; senderName: string | null; createdAt: string; attachments: { id: string; fileName: string }[] } | null;
@@ -148,7 +151,10 @@ export function ChatShell({ user: initialUser }: Props) {
   const [online, setOnline] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [messageError, setMessageError] = useState<{ conversationId: string; message: string } | null>(null);
-  const [modal, setModal] = useState<"new" | "profile" | "notifications" | null>(null);
+  const [modal, setModal] = useState<"new" | "profile" | "notifications" | "settings" | null>(null);
+  const [settingsMode, setSettingsMode] = useState<"OFF" | "AFTER_SEEN" | "TIMER">("OFF");
+  const [settingsSeconds, setSettingsSeconds] = useState<number>(60);
+  const [settingsBusy, setSettingsBusy] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
   const [isIos, setIsIos] = useState(false);
@@ -422,6 +428,32 @@ export function ChatShell({ user: initialUser }: Props) {
       setMessages((items) => items.map((item) => item.id === updated.id ? { ...item, ...updated } : item));
     } else if (event === "message:deleted") {
       setMessages((items) => items.map((item) => item.id === payload.id ? { ...item, body: "", deletedAt: new Date().toISOString(), attachments: [] } : item));
+    } else if (event === "messages:purged") {
+      const ids = Array.isArray(payload.messageIds) ? (payload.messageIds as string[]) : [];
+      if (ids.length) {
+        const idSet = new Set(ids);
+        const nowIso = new Date().toISOString();
+        setMessages((items) =>
+          items.map((item) =>
+            idSet.has(item.id)
+              ? { ...item, body: "", deletedAt: nowIso, attachments: [], expiresAt: null }
+              : item,
+          ),
+        );
+      }
+    } else if (event === "conversation:settings") {
+      const convId = String(payload.conversationId ?? "");
+      const mode = payload.disappearMode as "OFF" | "AFTER_SEEN" | "TIMER";
+      const seconds = typeof payload.disappearSeconds === "number" ? payload.disappearSeconds : null;
+      if (convId && mode) {
+        setConversations((items) =>
+          items.map((item) =>
+            item.id === convId
+              ? { ...item, disappearMode: mode, disappearSeconds: seconds }
+              : item,
+          ),
+        );
+      }
     } else if (event === "receipt:read" || event === "receipt:delivered") {
       const receipt = payload as { userId: string; readAt?: string; deliveredAt?: string; messageIds?: string[] };
       setMessages((items) => items.map((item) => {
@@ -882,6 +914,74 @@ export function ChatShell({ user: initialUser }: Props) {
     }
   }
 
+  async function saveMessageSettings(event: FormEvent) {
+    event.preventDefault();
+    if (!activeId) return;
+    setSettingsBusy(true);
+    setError("");
+    try {
+      const updated = await requestJson<{
+        id: string;
+        disappearMode: "OFF" | "AFTER_SEEN" | "TIMER";
+        disappearSeconds: number | null;
+      }>(`/api/conversations/${activeId}/settings`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          disappearMode: settingsMode,
+          disappearSeconds: settingsMode === "TIMER" ? Number(settingsSeconds) : null,
+        }),
+      });
+      setConversations((items) =>
+        items.map((item) =>
+          item.id === activeId
+            ? {
+                ...item,
+                disappearMode: updated.disappearMode,
+                disappearSeconds: updated.disappearSeconds,
+              }
+            : item,
+        ),
+      );
+      setModal(null);
+      showToast(
+        updated.disappearMode === "OFF"
+          ? "Auto-delete turned off."
+          : updated.disappearMode === "AFTER_SEEN"
+            ? "Messages will delete after being seen."
+            : `Messages will delete after ${formatDuration(updated.disappearSeconds ?? 60)}.`,
+      );
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not save message settings.");
+    } finally {
+      setSettingsBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!activeId || !activeApproved) return;
+    const hasExpiring = messages.some((m) => !m.deletedAt && Boolean(m.expiresAt));
+    if (!hasExpiring) return;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      const expired = messages.filter(
+        (m) => !m.deletedAt && m.expiresAt && new Date(m.expiresAt).getTime() <= now,
+      );
+      if (expired.length) {
+        const idSet = new Set(expired.map((m) => m.id));
+        const nowIso = new Date().toISOString();
+        setMessages((items) =>
+          items.map((item) =>
+            idSet.has(item.id)
+              ? { ...item, body: "", deletedAt: nowIso, attachments: [], expiresAt: null }
+              : item,
+          ),
+        );
+        void requestJson(`/api/conversations/${activeId}/purge`, { method: "POST" }).catch(() => undefined);
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [activeApproved, activeId, messages]);
+
   async function toggleBlock() {
     if (!partner) return;
     const wasBlocked = active?.blockedByMe ?? false;
@@ -1148,8 +1248,30 @@ export function ChatShell({ user: initialUser }: Props) {
               </span>
             </div>
             <div className="chat-header-actions">
+              {activeApproved ? (
+                <button
+                  type="button"
+                  className={`disappear-badge${active.disappearMode && active.disappearMode !== "OFF" ? " disappear-badge-active" : ""}`}
+                  title="Message auto-delete settings"
+                  onClick={() => {
+                    setSettingsMode(active.disappearMode ?? "OFF");
+                    setSettingsSeconds(active.disappearSeconds ?? 60);
+                    setError("");
+                    setModal("settings");
+                  }}
+                >
+                  <Clock size={13} />
+                  <span>
+                    {active.disappearMode === "AFTER_SEEN"
+                      ? "After seen"
+                      : active.disappearMode === "TIMER" && active.disappearSeconds
+                        ? formatDuration(active.disappearSeconds)
+                        : "Timer off"}
+                  </span>
+                </button>
+              ) : null}
               {activeApproved ? <label className="header-search"><Search size={17} /><input placeholder="Search in chat" value={messageSearch} onChange={(event) => setMessageSearch(event.target.value)} /></label> : null}
-              <div className="menu-anchor"><button className="icon-button" aria-label="Conversation options" onClick={() => setChatMenu((value) => !value)}><MoreHorizontal size={20} /></button>{chatMenu ? <div className="action-menu chat-action-menu"><button onClick={() => void toggleBlock()} disabled={active.blockedMe}>{active.blockedByMe ? "Unblock person" : active.blockedMe ? "This person blocked you" : "Block person"}</button><button className="danger-menu-item" onClick={() => void deleteConversation()}><Trash2 size={14} />Delete conversation</button></div> : null}</div>
+              <div className="menu-anchor"><button className="icon-button" aria-label="Conversation options" onClick={() => setChatMenu((value) => !value)}><MoreHorizontal size={20} /></button>{chatMenu ? <div className="action-menu chat-action-menu">{activeApproved ? <button onClick={() => { setSettingsMode(active.disappearMode ?? "OFF"); setSettingsSeconds(active.disappearSeconds ?? 60); setChatMenu(false); setError(""); setModal("settings"); }}><Clock size={14} />Message settings</button> : null}<button onClick={() => void toggleBlock()} disabled={active.blockedMe}>{active.blockedByMe ? "Unblock person" : active.blockedMe ? "This person blocked you" : "Block person"}</button><button className="danger-menu-item" onClick={() => void deleteConversation()}><Trash2 size={14} />Delete conversation</button></div> : null}</div>
             </div>
           </header>
           {!activeApproved ? (
@@ -1337,8 +1459,8 @@ export function ChatShell({ user: initialUser }: Props) {
       </section>
 
       {modal ? <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setModal(null)}>
-        <section className="modal-card" role="dialog" aria-modal="true" aria-label={modal === "new" ? "Send message request" : modal === "profile" ? "Profile settings" : "Notifications"}>
-          <div className="modal-heading"><div><span className="section-eyebrow">{modal === "new" ? "EXACT USERNAME MATCH" : modal === "profile" ? "MAKE IT YOURS" : "STAY IN THE LOOP"}</span><h2>{modal === "new" ? "Send chat request" : modal === "profile" ? "Your profile" : "Notifications"}</h2></div><button className="icon-button" onClick={() => setModal(null)} aria-label="Close dialog"><X size={19} /></button></div>
+        <section className="modal-card" role="dialog" aria-modal="true" aria-label={modal === "new" ? "Send message request" : modal === "profile" ? "Profile settings" : modal === "settings" ? "Message settings" : "Notifications"}>
+          <div className="modal-heading"><div><span className="section-eyebrow">{modal === "new" ? "EXACT USERNAME MATCH" : modal === "profile" ? "MAKE IT YOURS" : modal === "settings" ? "AUTO-DELETE MESSAGES" : "STAY IN THE LOOP"}</span><h2>{modal === "new" ? "Send chat request" : modal === "profile" ? "Your profile" : modal === "settings" ? "Message settings" : "Notifications"}</h2></div><button className="icon-button" onClick={() => setModal(null)} aria-label="Close dialog"><X size={19} /></button></div>
           {error ? <div className="inline-error modal-error" role="alert"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div> : null}
           {modal === "new" ? <div className="new-conversation"><p>Enter someone&apos;s exact VibeChat username to find their account and click <strong>Add</strong> to send a request.</p><div className="modal-search"><Search size={17} /><input autoFocus value={newQuery} onChange={(event) => {
             const val = event.target.value;
@@ -1392,7 +1514,78 @@ export function ChatShell({ user: initialUser }: Props) {
             );
           }) : null}{searchingUsers ? <div className="result-empty">Looking up @{newQuery.trim().replace(/^@+/, "")}...</div> : newQuery.trim().replace(/^@+/, "").length >= 3 && !users.length ? <div className="result-empty">No user found with that exact username. Check spelling and try again.</div> : null}</div></div>
             : modal === "profile" ? <form className="profile-form" onSubmit={(event) => void saveProfile(event)}><div className="profile-preview"><Avatar name={user.name} image={user.image} /><span><strong>{user.email}</strong><small>{user.username ? `@${user.username}` : "Choose a username so people can find you"}</small></span></div><label htmlFor="profile-name">Display name</label><input id="profile-name" minLength={2} maxLength={60} required value={profileName} onChange={(event) => setProfileName(event.target.value)} /><label htmlFor="profile-username">Username</label><input id="profile-username" minLength={3} maxLength={24} required pattern="^@?[a-zA-Z0-9_]{3,24}$" title="3–24 characters: letters, numbers, or underscores" placeholder="your_username" value={profileUsername} onChange={(event) => setProfileUsername(event.target.value)} /><label htmlFor="profile-bio">A little about you</label><textarea id="profile-bio" maxLength={240} value={profileBio} onChange={(event) => setProfileBio(event.target.value)} placeholder="What are you into lately?" /><div className="profile-options"><span><span className="theme-option-icon">◐</span><span><strong>Appearance</strong><small>{dark ? "Dark mode" : "Light mode"}</small></span></span><button type="button" className={`toggle-switch${dark ? " toggle-on" : ""}`} onClick={changeTheme} aria-label="Toggle dark mode"><i /></button></div><div className="profile-options"><span><span className="theme-option-icon"><BellRing size={15} /></span><span><strong>Push notifications</strong><small>{notificationPermission === "granted" ? "Enabled" : notificationPermission === "denied" ? "Blocked in browser" : "Off"}</small></span></span><button type="button" className="text-button" onClick={() => { if (notificationPermission === "granted") { showPushNotification("VibeChat Test", "Push notifications are working!", "vibechat-test"); showToast("Test notification sent."); } else { void enablePushNotifications(); } }}>{notificationPermission === "granted" ? "Test" : "Enable"}</button></div>{!isInstalled ? <div className="profile-options"><span><span className="theme-option-icon"><Smartphone size={15} /></span><span><strong>Install on mobile</strong><small>Create home screen shortcut</small></span></span><button type="button" className="text-button" onClick={() => void triggerInstallApp()}><Download size={13} /> Install</button></div> : null}<button className="submit-button" disabled={profileBusy}>{profileBusy ? <LoaderCircle className="spin" size={17} /> : "Save changes"}<ArrowRight size={17} /></button></form>
-              : <div className="notification-panel">{notifications.length ? notifications.map((notification) => {
+              : modal === "settings" ? (
+              <form className="profile-form" onSubmit={(event) => void saveMessageSettings(event)}>
+                <p className="auth-description" style={{ marginBottom: 8 }}>
+                  Choose when messages in this conversation are automatically removed for both people.
+                </p>
+                <div className="disappear-options">
+                  <button
+                    type="button"
+                    className={`disappear-option${settingsMode === "OFF" ? " disappear-option-active" : ""}`}
+                    onClick={() => setSettingsMode("OFF")}
+                  >
+                    <strong>Off</strong>
+                    <small>Keep messages until manually deleted.</small>
+                  </button>
+                  <button
+                    type="button"
+                    className={`disappear-option${settingsMode === "AFTER_SEEN" ? " disappear-option-active" : ""}`}
+                    onClick={() => setSettingsMode("AFTER_SEEN")}
+                  >
+                    <strong>Delete after seen</strong>
+                    <small>Remove messages immediately after the recipient reads them.</small>
+                  </button>
+                  <button
+                    type="button"
+                    className={`disappear-option${settingsMode === "TIMER" ? " disappear-option-active" : ""}`}
+                    onClick={() => setSettingsMode("TIMER")}
+                  >
+                    <strong>Delete after timer</strong>
+                    <small>Set how long new messages stay before auto-deleting.</small>
+                  </button>
+                </div>
+                {settingsMode === "TIMER" ? (
+                  <div className="timer-picker">
+                    <div className="timer-presets">
+                      {[
+                        { label: "10s", value: 10 },
+                        { label: "30s", value: 30 },
+                        { label: "1m", value: 60 },
+                        { label: "5m", value: 300 },
+                        { label: "1h", value: 3600 },
+                        { label: "24h", value: 86400 },
+                        { label: "7d", value: 604800 },
+                      ].map((preset) => (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          className={`timer-preset${settingsSeconds === preset.value ? " timer-preset-active" : ""}`}
+                          onClick={() => setSettingsSeconds(preset.value)}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                    <label htmlFor="custom-seconds">Custom time (seconds, 5 – 604800)</label>
+                    <input
+                      id="custom-seconds"
+                      type="number"
+                      min={5}
+                      max={604800}
+                      required
+                      value={settingsSeconds}
+                      onChange={(event) => setSettingsSeconds(Math.max(5, Math.min(604800, Number(event.target.value) || 5)))}
+                    />
+                  </div>
+                ) : null}
+                <button className="submit-button" disabled={settingsBusy}>
+                  {settingsBusy ? <LoaderCircle className="spin" size={17} /> : "Save message settings"}
+                  <ArrowRight size={17} />
+                </button>
+              </form>
+            )
+            : <div className="notification-panel">{notifications.length ? notifications.map((notification) => {
                 const label =
                   notification.type === "chat_request"
                     ? "sent you a message request"
@@ -1427,4 +1620,11 @@ function Avatar({ name, image, small = false }: { name?: string | null; image?: 
 
 function CheckCircle2Icon() {
   return <CheckCheck size={17} />;
+}
+
+function formatDuration(seconds: number) {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+  if (seconds < 86400) return `${Math.round(seconds / 3600)}h`;
+  return `${Math.round(seconds / 86400)}d`;
 }
