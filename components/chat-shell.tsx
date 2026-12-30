@@ -5,8 +5,10 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  BarChart3,
   Bell,
   BellRing,
+  Camera,
   Check,
   CheckCheck,
   Clock,
@@ -16,6 +18,7 @@ import {
   LoaderCircle,
   LogOut,
   MessageCircle,
+  Mic,
   MoreHorizontal,
   Paperclip,
   Phone,
@@ -36,6 +39,8 @@ import { ChangeEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useMemo,
 import { EmojiGifStickerPicker } from "./emoji-gif-sticker-picker";
 import { InviteFriendModal } from "./invite-friend-modal";
 import { CallOverlay, type CallState } from "./call-overlay";
+import { AnalyticsModal } from "./analytics-modal";
+import { MediaRecorderModal } from "./media-recorder-modal";
 import {
   formatGifToken,
   formatStickerToken,
@@ -210,7 +215,9 @@ export function ChatShell({ user: initialUser }: Props) {
   const [online, setOnline] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [messageError, setMessageError] = useState<{ conversationId: string; message: string } | null>(null);
-  const [modal, setModal] = useState<"new" | "profile" | "notifications" | "settings" | "shared-profile" | "delete-account" | "invite" | null>(null);
+  const [modal, setModal] = useState<"new" | "profile" | "notifications" | "settings" | "shared-profile" | "delete-account" | "invite" | "analytics" | "voice-recorder" | "video-recorder" | null>(null);
+  const [analyticsRefreshKey, setAnalyticsRefreshKey] = useState(0);
+  const [recorderBusy, setRecorderBusy] = useState(false);
   const [settingsMode, setSettingsMode] = useState<"OFF" | "AFTER_SEEN" | "TIMER">("OFF");
   const [settingsSeconds, setSettingsSeconds] = useState<number>(60);
   const [settingsBusy, setSettingsBusy] = useState(false);
@@ -613,6 +620,17 @@ export function ChatShell({ user: initialUser }: Props) {
   const handleRequestChange = useCallback(() => {
     void refreshConversations();
   }, [refreshConversations]);
+
+  const handleMessageHidden = useCallback((payload: Record<string, unknown>) => {
+    const hiddenId = String(payload.messageId ?? "");
+    if (!hiddenId) return;
+    setMessages((items) => items.filter((item) => item.id !== hiddenId));
+    void refreshConversations();
+  }, [refreshConversations]);
+
+  const handleAnalyticsUpdated = useCallback(() => {
+    setAnalyticsRefreshKey((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     callRef.current = callState;
@@ -1226,7 +1244,10 @@ export function ChatShell({ user: initialUser }: Props) {
 
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   function resolveFileContentType(file: File) {
-    if (file.type) return file.type;
+    if (file.type) {
+      const normalized = file.type.split(";")[0]?.trim().toLowerCase();
+      if (normalized) return normalized;
+    }
     const ext = file.name.split(".").pop()?.toLowerCase();
     const fallbackTypes: Record<string, string> = {
       jpg: "image/jpeg",
@@ -1237,6 +1258,14 @@ export function ChatShell({ user: initialUser }: Props) {
       pdf: "application/pdf",
       txt: "text/plain",
       docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      webm: "audio/webm",
+      ogg: "audio/ogg",
+      wav: "audio/wav",
+      mp3: "audio/mpeg",
+      m4a: "audio/mp4",
+      aac: "audio/aac",
+      mp4: "video/mp4",
+      mov: "video/quicktime",
     };
     return (ext && fallbackTypes[ext]) || "application/octet-stream";
   }
@@ -1249,11 +1278,36 @@ export function ChatShell({ user: initialUser }: Props) {
     );
     const response = await fetch(signed.uploadUrl, {
       method: "PUT",
-      headers: { "Content-Type": contentType },
+      headers: { "Content-Type": signed.contentType },
       body: file,
     });
     if (!response.ok) throw new Error(`Could not upload ${file.name}.`);
     return { key: signed.key, fileName: signed.fileName, contentType: signed.contentType, size: signed.size };
+  }
+
+  async function sendRecordedMedia(file: File) {
+    const targetConversationId = activeId;
+    if (!targetConversationId || !activeApproved || active?.blockedByMe || active?.blockedMe) return;
+    setRecorderBusy(true);
+    setError("");
+    try {
+      const uploaded = await uploadFile(file);
+      const result = await requestJson<{ message: Message }>(
+        `/api/conversations/${targetConversationId}/messages`,
+        {
+          method: "POST",
+          body: JSON.stringify({ body: "", attachments: [uploaded] }),
+        },
+      );
+      setMessages((items) => (items.some((item) => item.id === result.message.id) ? items : [...items, result.message]));
+      setAnalyticsRefreshKey((n) => n + 1);
+      setModal(null);
+      void refreshConversations();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not send recording.");
+    } finally {
+      setRecorderBusy(false);
+    }
   }
 
   async function handleFiles(event: ChangeEvent<HTMLInputElement>) {
@@ -1263,8 +1317,8 @@ export function ChatShell({ user: initialUser }: Props) {
       setError("You can attach up to five files to a message.");
       return;
     }
-    if (selected.some((file) => file.size > 15 * 1024 * 1024)) {
-      setError("Each attachment must be 15 MB or smaller.");
+    if (selected.some((file) => file.size > 25 * 1024 * 1024)) {
+      setError("Each attachment must be 25 MB or smaller.");
       return;
     }
     setPendingFiles((files) => [...files, ...selected]);
@@ -1546,12 +1600,17 @@ export function ChatShell({ user: initialUser }: Props) {
       }
     }
 
-    async function deleteMessage(message: Message) {
-      if (!window.confirm("Delete this message for everyone?")) return;
+    async function deleteMessage(message: Message, scope: "me" | "everyone") {
+      const promptText =
+        scope === "everyone"
+          ? "Delete this message for everyone?"
+          : "Delete this message just for you?";
+      if (!window.confirm(promptText)) return;
       try {
-        await requestJson(`/api/messages/${message.id}`, { method: "DELETE" });
+        await requestJson(`/api/messages/${message.id}?scope=${scope}`, { method: "DELETE" });
         setMessages((items) => items.filter((item) => item.id !== message.id));
         void refreshConversations();
+        showToast(scope === "everyone" ? "Deleted for everyone." : "Deleted for you.");
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "Could not delete message.");
       }
@@ -1580,14 +1639,17 @@ export function ChatShell({ user: initialUser }: Props) {
         <aside className={`sidebar${mobileChat ? " sidebar-hidden-mobile" : ""}`}>
           <div className="sidebar-top">
             <a className="brand-lockup chat-brand" href="/chat"><span className="brand-mark"><MessageCircle size={19} fill="currentColor" /></span><span>vibe<span className="brand-light">chat</span></span></a>
-            <button className="icon-button subtle" onClick={() => {
-              setModal("notifications");
-              void requestJson<{ notifications: NotificationItem[]; unreadCount: number }>("/api/notifications")
-                .then(({ notifications: items }) => setNotifications(items))
-                .then(() => requestJson("/api/notifications", { method: "POST" }))
-                .then(() => setUnreadNotifications(0))
-                .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load notifications."));
-            }} aria-label="Notifications"><Bell size={18} />{unreadNotifications > 0 ? <i className="notification-dot" /> : null}</button>
+            <div className="sidebar-top-actions">
+              <button className="icon-button subtle" onClick={() => { setError(""); setModal("analytics"); }} aria-label="Word analytics" title="Word-count analytics"><BarChart3 size={18} /></button>
+              <button className="icon-button subtle" onClick={() => {
+                setModal("notifications");
+                void requestJson<{ notifications: NotificationItem[]; unreadCount: number }>("/api/notifications")
+                  .then(({ notifications: items }) => setNotifications(items))
+                  .then(() => requestJson("/api/notifications", { method: "POST" }))
+                  .then(() => setUnreadNotifications(0))
+                  .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load notifications."));
+              }} aria-label="Notifications"><Bell size={18} />{unreadNotifications > 0 ? <i className="notification-dot" /> : null}</button>
+            </div>
           </div>
           <div className="profile-strip">
             <Avatar name={handleLabel(user)} image={user.image} />
@@ -1917,7 +1979,44 @@ export function ChatShell({ user: initialUser }: Props) {
                                   return (
                                     <div className={`message-bubble${message.deletedAt ? " message-deleted" : ""}`}>
                                       {message.body ? <p>{message.body}</p> : null}
-                                      {!message.deletedAt ? message.attachments.map((file) => <a className="attachment-card" href={`/api/attachments/${file.id}`} key={file.id} target="_blank" rel="noreferrer">{file.contentType.startsWith("image/") ? <ImagePlus size={17} /> : <FileText size={17} />}<span><strong>{file.fileName}</strong><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></span><ArrowDown size={15} /></a>) : null}
+                                      {!message.deletedAt ? message.attachments.map((file) => {
+                                        if (file.contentType.startsWith("audio/")) {
+                                          return (
+                                            <div className="media-attachment-audio" key={file.id}>
+                                              <audio
+                                                controls
+                                                preload="metadata"
+                                                src={message.pending ? undefined : `/api/attachments/${file.id}?inline=1`}
+                                              />
+                                              <div className="media-attachment-meta">
+                                                <Mic size={12} />
+                                                <span>{file.fileName}</span>
+                                                <small>{(file.size / 1024).toFixed(0)} KB</small>
+                                              </div>
+                                            </div>
+                                          );
+                                        }
+                                        if (file.contentType.startsWith("video/")) {
+                                          return (
+                                            <div className="media-attachment-video" key={file.id}>
+                                              <video
+                                                controls
+                                                playsInline
+                                                preload="metadata"
+                                                src={message.pending ? undefined : `/api/attachments/${file.id}?inline=1`}
+                                              />
+                                              <div className="media-attachment-meta">
+                                                <Video size={12} />
+                                                <span>{file.fileName}</span>
+                                                <small>{(file.size / 1024 / 1024).toFixed(1)} MB</small>
+                                              </div>
+                                            </div>
+                                          );
+                                        }
+                                        return (
+                                          <a className="attachment-card" href={`/api/attachments/${file.id}`} key={file.id} target="_blank" rel="noreferrer">{file.contentType.startsWith("image/") ? <ImagePlus size={17} /> : <FileText size={17} />}<span><strong>{file.fileName}</strong><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></span><ArrowDown size={15} /></a>
+                                        );
+                                      }) : null}
                                       {message.deletedAt ? <p className="deleted-copy">This message was deleted</p> : null}
                                     </div>
                                   );
@@ -1932,7 +2031,7 @@ export function ChatShell({ user: initialUser }: Props) {
                                 {!message.deletedAt && !message.pending ? <>
                                   <button aria-label="React with a heart" onClick={() => void toggleReaction(message, "❤️")}>♥</button>
                                   <button aria-label="Reply to message" onClick={() => { setReply(message); inputRef.current?.focus(); }}><ArrowLeft size={14} /></button>
-                                  {mine ? <div className="menu-anchor"><button aria-label="More message actions" onClick={() => setMessageMenu((current) => current === message.id ? "" : message.id)}><MoreHorizontal size={15} /></button>{messageMenu === message.id ? <div className="action-menu message-action-menu"><button onClick={() => { setEditing(message.id); setEditDraft(message.body); setMessageMenu(""); }}>Edit message</button><button className="danger-menu-item" onClick={() => { setMessageMenu(""); void deleteMessage(message); }}><Trash2 size={13} />Delete message</button></div> : null}</div> : null}
+                                  <div className="menu-anchor"><button aria-label="More message actions" onClick={() => setMessageMenu((current) => current === message.id ? "" : message.id)}><MoreHorizontal size={15} /></button>{messageMenu === message.id ? <div className="action-menu message-action-menu">{mine ? <button onClick={() => { setEditing(message.id); setEditDraft(message.body); setMessageMenu(""); }}>Edit message</button> : null}<button onClick={() => { setMessageMenu(""); void deleteMessage(message, "me"); }}><Trash2 size={13} />Delete for me</button>{mine ? <button className="danger-menu-item" onClick={() => { setMessageMenu(""); void deleteMessage(message, "everyone"); }}><Trash2 size={13} />Delete for everyone</button> : null}</div> : null}</div>
                                 </> : null}
                               </div>
                             </article>;
@@ -1947,9 +2046,11 @@ export function ChatShell({ user: initialUser }: Props) {
                   {reply ? <div className="reply-composer"><span><strong>Replying to {reply.sender.name}</strong>{reply.body}</span><button onClick={() => setReply(null)} aria-label="Cancel reply"><X size={16} /></button></div> : null}
                   {pendingFiles.length ? <div className="pending-files">{pendingFiles.map((file, index) => <span key={`${file.name}-${index}`}><Paperclip size={13} />{file.name}<button onClick={() => setPendingFiles((items) => items.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${file.name}`}><X size={13} /></button></span>)}</div> : null}
                   <form className={`composer${active.blockedByMe || active.blockedMe ? " composer-disabled" : ""}`} onSubmit={(event) => void sendMessage(event)}>
-                    <label className="composer-icon" aria-label="Attach files"><Paperclip size={19} /><input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => void handleFiles(event)} /></label>
+                    <label className="composer-icon" aria-label="Attach files"><Paperclip size={19} /><input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,audio/webm,audio/mp4,audio/ogg,audio/wav,audio/mpeg,audio/aac,video/webm,video/mp4,video/quicktime,application/pdf,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => void handleFiles(event)} /></label>
                     <textarea ref={inputRef} rows={1} disabled={active.blockedByMe || active.blockedMe} placeholder={active.blockedByMe || active.blockedMe ? "Messaging is unavailable" : `Write something to ${partner.name?.split(" ")[0] ?? "them"}...`} value={draft} onChange={(event) => onDraftChange(event.target.value)} onKeyDown={handleComposerKey} maxLength={5000} />
                     <div className="composer-tools">
+                      <button type="button" className="composer-icon" disabled={active.blockedByMe || active.blockedMe} onClick={() => { setError(""); setModal("voice-recorder"); }} aria-label="Record voice note" title="Record voice note"><Mic size={18} /></button>
+                      <button type="button" className="composer-icon" disabled={active.blockedByMe || active.blockedMe} onClick={() => { setError(""); setModal("video-recorder"); }} aria-label="Record video note" title="Record video note"><Camera size={18} /></button>
                       <div className="emoji-anchor">
                         <button type="button" className={`composer-icon${emojiOpen ? " active-tool" : ""}`} onClick={() => setEmojiOpen((value) => !value)} aria-label="Emoji, GIFs, and Stickers"><Smile size={19} /></button>
                         {emojiOpen ? (
@@ -1982,8 +2083,8 @@ export function ChatShell({ user: initialUser }: Props) {
         </section>
 
         {modal ? <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setModal(null)}>
-          <section className="modal-card" role="dialog" aria-modal="true" aria-label={modal === "new" ? "Send message request" : modal === "profile" ? "Profile settings" : modal === "settings" ? "Message settings" : modal === "shared-profile" ? "Shared profile" : modal === "delete-account" ? "Delete account request" : modal === "invite" ? "Invite friends" : "Notifications"}>
-            <div className="modal-heading"><div><span className="section-eyebrow">{modal === "new" ? "EXACT USERNAME MATCH" : modal === "profile" ? "MAKE IT YOURS" : modal === "settings" ? "AUTO-DELETE MESSAGES" : modal === "shared-profile" ? "PROFILE LINK" : modal === "delete-account" ? "ACCOUNT REMOVAL" : modal === "invite" ? "SHARE VIBECHAT" : "STAY IN THE LOOP"}</span><h2>{modal === "new" ? "Send chat request" : modal === "profile" ? "Your profile" : modal === "settings" ? "Message settings" : modal === "shared-profile" ? "Connect on VibeChat" : modal === "delete-account" ? "Request account deletion" : modal === "invite" ? "Invite friends" : "Notifications"}</h2></div><button className="icon-button" onClick={() => setModal(null)} aria-label="Close dialog"><X size={19} /></button></div>
+          <section className={`modal-card${modal === "analytics" ? " modal-card-wide" : ""}`} role="dialog" aria-modal="true" aria-label={modal === "new" ? "Send message request" : modal === "profile" ? "Profile settings" : modal === "settings" ? "Message settings" : modal === "shared-profile" ? "Shared profile" : modal === "delete-account" ? "Delete account request" : modal === "invite" ? "Invite friends" : modal === "analytics" ? "Word-count analytics" : modal === "voice-recorder" ? "Record voice note" : modal === "video-recorder" ? "Record video note" : "Notifications"}>
+            <div className="modal-heading"><div><span className="section-eyebrow">{modal === "new" ? "EXACT USERNAME MATCH" : modal === "profile" ? "MAKE IT YOURS" : modal === "settings" ? "AUTO-DELETE MESSAGES" : modal === "shared-profile" ? "PROFILE LINK" : modal === "delete-account" ? "ACCOUNT REMOVAL" : modal === "invite" ? "SHARE VIBECHAT" : modal === "analytics" ? "LIVE ANALYTICS" : modal === "voice-recorder" ? "VOICE MESSAGE" : modal === "video-recorder" ? "VIDEO MESSAGE" : "STAY IN THE LOOP"}</span><h2>{modal === "new" ? "Send chat request" : modal === "profile" ? "Your profile" : modal === "settings" ? "Message settings" : modal === "shared-profile" ? "Connect on VibeChat" : modal === "delete-account" ? "Request account deletion" : modal === "invite" ? "Invite friends" : modal === "analytics" ? "Word-count analytics" : modal === "voice-recorder" ? "Record voice note" : modal === "video-recorder" ? "Record video note" : "Notifications"}</h2></div><button className="icon-button" onClick={() => setModal(null)} aria-label="Close dialog"><X size={19} /></button></div>
             {error ? <div className="inline-error modal-error" role="alert"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div> : null}
             {modal === "new" ? <div className="new-conversation"><p>Enter someone&apos;s exact VibeChat username to find their account and click <strong>Add</strong> to send a request.</p><div className="modal-search"><Search size={17} /><input autoFocus value={newQuery} onChange={(event) => {
               const val = event.target.value;
@@ -2044,6 +2145,17 @@ export function ChatShell({ user: initialUser }: Props) {
                     setProfileUsername(user.username ?? "");
                     setModal("profile");
                   }}
+                />
+              )
+              : modal === "analytics" ? (
+                <AnalyticsModal refreshKey={analyticsRefreshKey} />
+              )
+              : modal === "voice-recorder" || modal === "video-recorder" ? (
+                <MediaRecorderModal
+                  mode={modal === "voice-recorder" ? "voice" : "video"}
+                  busy={recorderBusy}
+                  onCancel={() => setModal(null)}
+                  onSend={(file) => void sendRecordedMedia(file)}
                 />
               )
                   : modal === "profile" ? <form className="profile-form" onSubmit={(event) => void saveProfile(event)}><div className="profile-preview"><Avatar name={handleLabel(user)} image={user.image} /><span><strong>{handleLabel(user)}</strong><small>{user.username ? `/u/${user.username}` : "Choose a username so people can find you"}</small></span></div><label htmlFor="profile-name">Display name</label><input id="profile-name" minLength={2} maxLength={60} required value={profileName} onChange={(event) => setProfileName(event.target.value)} /><label htmlFor="profile-username">Username</label><input id="profile-username" minLength={3} maxLength={24} required pattern="^@?[a-zA-Z0-9_]{3,24}$" title="3–24 characters: letters, numbers, or underscores" placeholder="your_username" value={profileUsername} onChange={(event) => setProfileUsername(event.target.value)} /><label htmlFor="profile-bio">A little about you</label><textarea id="profile-bio" maxLength={240} value={profileBio} onChange={(event) => setProfileBio(event.target.value)} placeholder="What are you into lately?" /><div className="profile-options"><span><span className="theme-option-icon"><Share2 size={15} /></span><span><strong>Invite &amp; share profile</strong><small>{user.username ? `/u/${user.username}` : "Generate invite link"}</small></span></span><button type="button" className="text-button" onClick={() => { setError(""); setModal("invite"); }}><Share2 size={13} /> Invite</button></div><div className="profile-options"><span><span className="theme-option-icon">◐</span><span><strong>Appearance</strong><small>{themeMode === "system" ? `Auto (${dark ? "Dark" : "Light"})` : themeMode === "dark" ? "Dark mode" : "Light mode"}</small></span></span><div className="theme-segmented" role="radiogroup" aria-label="Appearance theme">{(["system", "light", "dark"] as const).map((mode) => (<button key={mode} type="button" role="radio" aria-checked={themeMode === mode} className={`theme-seg-btn${themeMode === mode ? " theme-seg-active" : ""}`} onClick={() => changeThemeMode(mode)}>{mode === "system" ? "Auto" : mode === "light" ? "Light" : "Dark"}</button>))}</div></div><div className="profile-options"><span><span className="theme-option-icon"><BellRing size={15} /></span><span><strong>Push notifications</strong><small>{notificationPermission === "granted" ? "Enabled" : notificationPermission === "denied" ? "Blocked in browser" : "Off"}</small></span></span><button type="button" className="text-button" onClick={() => { if (notificationPermission === "granted") { showPushNotification("VibeChat Test", "Push notifications are working!", "vibechat-test"); showToast("Test notification sent."); } else { void enablePushNotifications(); } }}>{notificationPermission === "granted" ? "Test" : "Enable"}</button></div>{!isInstalled ? <div className="profile-options"><span><span className="theme-option-icon"><Smartphone size={15} /></span><span><strong>Install on mobile</strong><small>Create home screen shortcut</small></span></span><button type="button" className="text-button" onClick={() => void triggerInstallApp()}><Download size={13} /> Install</button></div> : null}<button className="submit-button" disabled={profileBusy}>{profileBusy ? <LoaderCircle className="spin" size={17} /> : "Save changes"}<ArrowRight size={17} /></button><div className="danger-zone-row"><button type="button" className="admin-danger-btn" onClick={() => { setError(""); setModal("delete-account"); }}><Trash2 size={13} /> Request account deletion</button></div></form>
@@ -2237,7 +2349,7 @@ export function ChatShell({ user: initialUser }: Props) {
           />
         ) : null}
         {toast ? <div className="toast-message"><CheckCircle2Icon />{toast}</div> : null}
-        <RealtimeBridge conversationId={activeApproved ? activeId : null} userId={user.id} onEvent={handleRealtimeEvent} onOnlineChange={setOnline} onNotification={handleNotification} onRequestChange={handleRequestChange} onCallSignal={handleCallSignal} />
+        <RealtimeBridge conversationId={activeApproved ? activeId : null} userId={user.id} onEvent={handleRealtimeEvent} onOnlineChange={setOnline} onNotification={handleNotification} onRequestChange={handleRequestChange} onCallSignal={handleCallSignal} onMessageHidden={handleMessageHidden} onAnalyticsUpdated={handleAnalyticsUpdated} />
       </main >
     );
   }

@@ -8,7 +8,9 @@ import { getStorage } from "@/lib/storage";
 
 type RouteContext = { params: Promise<{ attachmentId: string }> };
 
-export async function GET(_request: Request, { params }: RouteContext) {
+const INLINE_PREFIXES = ["audio/", "video/", "image/"];
+
+export async function GET(request: Request, { params }: RouteContext) {
   const session = await auth();
   if (!session?.user?.id) return errorResponse("Sign in required.", 401);
   const { attachmentId } = await params;
@@ -28,6 +30,15 @@ export async function GET(_request: Request, { params }: RouteContext) {
   ) {
     return errorResponse("File not found.", 404);
   }
+
+  const wantsInline = new URL(request.url).searchParams.get("inline") === "1";
+  const allowInline =
+    wantsInline && INLINE_PREFIXES.some((prefix) => attachment.contentType.startsWith(prefix));
+  const safeName = attachment.fileName.replace(/["\\\r\n]/g, "_");
+  const disposition = allowInline
+    ? `inline; filename="${safeName}"`
+    : `attachment; filename="${safeName}"`;
+
   try {
     const { client, bucket } = getStorage();
     const url = await getSignedUrl(
@@ -35,10 +46,10 @@ export async function GET(_request: Request, { params }: RouteContext) {
       new GetObjectCommand({
         Bucket: bucket,
         Key: attachment.storageKey,
-        ResponseContentDisposition: `attachment; filename="${attachment.fileName.replace(/["\\\r\n]/g, "_")}"`,
+        ResponseContentDisposition: disposition,
         ResponseContentType: attachment.contentType,
       }),
-      { expiresIn: 60 },
+      { expiresIn: 300 },
     );
     return Response.redirect(url, 302);
   } catch (error) {

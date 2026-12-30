@@ -42,7 +42,7 @@ export async function GET(request: Request) {
     include: {
       members: { include: { user: { select: { id: true, name: true, username: true, image: true, lastSeenAt: true } } } },
       messages: {
-        where: { deletedAt: null },
+        where: { deletedAt: null, hiddenFor: { none: { userId: session.user.id } } },
         orderBy: { createdAt: "desc" },
         take: 1,
         include: { sender: { select: { id: true, name: true, username: true } }, attachments: { select: { id: true, fileName: true } } },
@@ -74,6 +74,7 @@ export async function GET(request: Request) {
           conversationId: { in: conversations.map((conversation) => conversation.id) },
           senderId: { not: session.user.id },
           deletedAt: null,
+          hiddenFor: { none: { userId: session.user.id } },
           receipts: { some: { userId: session.user.id, readAt: null } },
         },
         _count: { _all: true },

@@ -12,6 +12,8 @@ type Props = {
   onNotification: () => void;
   onRequestChange: () => void;
   onCallSignal?: (payload: Record<string, unknown>) => void;
+  onMessageHidden?: (payload: Record<string, unknown>) => void;
+  onAnalyticsUpdated?: () => void;
 };
 
 const events = [
@@ -35,6 +37,8 @@ export default function RealtimeBridge({
   onNotification,
   onRequestChange,
   onCallSignal,
+  onMessageHidden,
+  onAnalyticsUpdated,
 }: Props) {
   const pusherRef = useRef<Pusher | null>(null);
   const onEventRef = useRef(onEvent);
@@ -42,6 +46,8 @@ export default function RealtimeBridge({
   const onNotificationRef = useRef(onNotification);
   const onRequestChangeRef = useRef(onRequestChange);
   const onCallSignalRef = useRef(onCallSignal);
+  const onMessageHiddenRef = useRef(onMessageHidden);
+  const onAnalyticsUpdatedRef = useRef(onAnalyticsUpdated);
 
   useEffect(() => {
     onEventRef.current = onEvent;
@@ -49,6 +55,8 @@ export default function RealtimeBridge({
     onNotificationRef.current = onNotification;
     onRequestChangeRef.current = onRequestChange;
     onCallSignalRef.current = onCallSignal;
+    onMessageHiddenRef.current = onMessageHidden;
+    onAnalyticsUpdatedRef.current = onAnalyticsUpdated;
   });
 
   // Persistent user-level Pusher connection (never drops when switching chats)
@@ -72,6 +80,12 @@ export default function RealtimeBridge({
     userChannel.bind("request:updated", () => onRequestChangeRef.current());
     userChannel.bind("call:signal", (payload: Record<string, unknown>) => {
       onCallSignalRef.current?.(payload);
+    });
+    userChannel.bind("message:hidden", (payload: Record<string, unknown>) => {
+      onMessageHiddenRef.current?.(payload);
+    });
+    userChannel.bind("analytics:updated", () => {
+      onAnalyticsUpdatedRef.current?.();
     });
 
     return () => {

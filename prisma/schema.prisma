@@ -25,6 +25,8 @@ model User {
   messages            Message[]
   reactions           MessageReaction[]
   receipts            MessageReceipt[]
+  hiddenMessages      MessageHidden[]
+  wordStats           MessageWordStat[]
   passwordResetTokens PasswordResetToken[]
   notifications       Notification[]       @relation("NotificationRecipient")
   sentNotifications   Notification[]       @relation("NotificationActor")
@@ -136,6 +138,7 @@ model Message {
   reactions      MessageReaction[]
   attachments    Attachment[]
   receipts       MessageReceipt[]
+  hiddenFor      MessageHidden[]
 
   @@index([conversationId, createdAt])
   @@index([senderId, createdAt])
@@ -232,6 +235,35 @@ model AccountDeletionRequest {
 
   @@index([userId, status])
   @@index([status, createdAt])
+}
+
+model MessageHidden {
+  messageId String
+  userId    String
+  hiddenAt  DateTime @default(now())
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId])
+  @@index([userId])
+}
+
+enum WordStatDirection {
+  SENT
+  RECEIVED
+}
+
+model MessageWordStat {
+  id             String            @id @default(cuid())
+  userId         String
+  conversationId String
+  direction      WordStatDirection
+  wordCount      Int
+  createdAt      DateTime          @default(now())
+  user           User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([userId, conversationId, createdAt])
 }
 
 model DeletionRequestMessage {

@@ -7,14 +7,17 @@ import { errorResponse } from "@/lib/http";
 import { prisma } from "@/lib/prisma";
 import { conversationChannel, getPusher } from "@/lib/realtime";
 import { getStorage } from "@/lib/storage";
+import { countWords } from "@/lib/word-count";
 import { z } from "zod";
 import { checkRateLimit } from "@/lib/rate-limit";
+
+const normalizeContentType = (value: string) => value.split(";")[0]?.trim().toLowerCase() ?? "";
 
 const attachmentSchema = z.object({
   key: z.string().min(1).max(500),
   fileName: z.string().min(1).max(180),
-  contentType: z.string().min(1).max(120),
-  size: z.number().int().positive().max(15 * 1024 * 1024),
+  contentType: z.string().min(1).max(120).transform(normalizeContentType),
+  size: z.number().int().positive().max(25 * 1024 * 1024),
 });
 const sendSchema = z.object({
   body: z.string().trim().max(5000).default(""),
@@ -64,6 +67,7 @@ export async function GET(request: Request, { params }: RouteContext) {
     where: {
       conversationId,
       deletedAt: null,
+      hiddenFor: { none: { userId: session.user.id } },
       OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
       ...(cursor ? { createdAt: { lt: new Date(cursor) } } : {}),
       ...(search
@@ -132,7 +136,8 @@ export async function POST(request: Request, { params }: RouteContext) {
     await Promise.all(
       attachments.map(async (attachment) => {
         const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: attachment.key }));
-        if (head.ContentLength !== attachment.size || head.ContentType !== attachment.contentType) {
+        const headType = normalizeContentType(head.ContentType ?? "");
+        if (head.ContentLength !== attachment.size || headType !== attachment.contentType) {
           throw new Error("MISMATCH");
         }
       }),
@@ -285,6 +290,8 @@ export async function POST(request: Request, { params }: RouteContext) {
 
   const senderId = session.user.id;
   const recipientId = recipient.userId;
+  const wordCount = countWords(parsed.data.body);
+  const sentAt = created.createdAt;
   after(async () => {
     await Promise.all([
       prisma.messageReceipt
@@ -293,6 +300,26 @@ export async function POST(request: Request, { params }: RouteContext) {
       prisma.conversation
         .update({ where: { id: conversationId }, data: { updatedAt: new Date() } })
         .catch((error) => console.error("Could not update conversation timestamp", error)),
+      prisma.messageWordStat
+        .createMany({
+          data: [
+            { userId: senderId, conversationId, direction: "SENT", wordCount, createdAt: sentAt },
+            { userId: recipientId, conversationId, direction: "RECEIVED", wordCount, createdAt: sentAt },
+          ],
+        })
+        .then(async () => {
+          try {
+            const realtime = getPusher();
+            const eventPayload = { conversationId, wordCount, at: sentAt.toISOString() };
+            await Promise.all([
+              realtime.trigger(`private-user-${senderId}`, "analytics:updated", eventPayload),
+              realtime.trigger(`private-user-${recipientId}`, "analytics:updated", eventPayload),
+            ]);
+          } catch (error) {
+            console.error("Analytics saved but realtime update failed", error);
+          }
+        })
+        .catch((error) => console.error("Could not record message word stats", error)),
       prisma.notification
         .create({
           data: {
