@@ -11,6 +11,7 @@ export async function GET() {
     conversations,
     messages,
     blocks,
+    deletionRequests,
     totalNotifications,
     totalAttachments,
   ] = await Promise.all([
@@ -79,6 +80,24 @@ export async function GET() {
         blocked: { select: { id: true, name: true, username: true, email: true } },
       },
     }),
+    prisma.accountDeletionRequest.findMany({
+      orderBy: { updatedAt: "desc" },
+      take: 200,
+      select: {
+        id: true,
+        userId: true,
+        reason: true,
+        status: true,
+        createdAt: true,
+        updatedAt: true,
+        reviewedAt: true,
+        user: { select: { id: true, name: true, username: true, email: true } },
+        messages: {
+          orderBy: { createdAt: "asc" },
+          select: { id: true, senderRole: true, body: true, createdAt: true },
+        },
+      },
+    }),
     prisma.notification.count(),
     prisma.attachment.count(),
   ]);
@@ -94,6 +113,7 @@ export async function GET() {
     totalNotifications,
     totalAttachments,
     totalBlocks: blocks.length,
+    pendingDeletionRequests: deletionRequests.filter((r) => r.status === "PENDING").length,
   };
 
   return Response.json({
@@ -115,5 +135,6 @@ export async function GET() {
     conversations,
     messages,
     blocks,
+    deletionRequests,
   });
 }

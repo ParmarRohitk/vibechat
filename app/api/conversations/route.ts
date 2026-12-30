@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { hasPendingDeletionRequest } from "@/lib/account-status";
 import { isBlockedBetween } from "@/lib/conversations";
 import { errorResponse } from "@/lib/http";
 import { prisma } from "@/lib/prisma";
@@ -41,9 +42,10 @@ export async function GET(request: Request) {
     include: {
       members: { include: { user: { select: { id: true, name: true, username: true, image: true, lastSeenAt: true } } } },
       messages: {
+        where: { deletedAt: null },
         orderBy: { createdAt: "desc" },
         take: 1,
-        include: { sender: { select: { id: true, name: true } }, attachments: { select: { id: true, fileName: true } } },
+        include: { sender: { select: { id: true, name: true, username: true } }, attachments: { select: { id: true, fileName: true } } },
       },
     },
     orderBy: { updatedAt: "desc" },
@@ -95,7 +97,7 @@ export async function GET(request: Request) {
             id: latest.id,
             body: latest.deletedAt ? "Message deleted" : latest.body,
             senderId: latest.senderId,
-            senderName: latest.sender.name,
+            senderName: latest.sender.username ? `@${latest.sender.username}` : latest.sender.name,
             createdAt: latest.createdAt,
             attachments: latest.attachments,
           }
@@ -111,6 +113,9 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await auth();
   if (!session?.user?.id) return errorResponse("Sign in required.", 401);
+  if (await hasPendingDeletionRequest(session.user.id)) {
+    return errorResponse("Your account is restricted while your deletion request is under review.", 403);
+  }
   if (!(await checkRateLimit(`conv-req:${session.user.id}`, 30, 60 * 60 * 1000))) {
     return errorResponse("Too many chat requests. Try again later.", 429);
   }

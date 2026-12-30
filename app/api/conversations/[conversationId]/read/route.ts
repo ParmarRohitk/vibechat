@@ -45,29 +45,29 @@ export async function POST(_request: Request, { params }: RouteContext) {
   const toPurge = await prisma.message.findMany({
     where: {
       conversationId,
-      deletedAt: null,
       ...(membership.conversation.disappearMode === "AFTER_SEEN"
         ? {
             OR: [
               { senderId: { not: session.user.id } },
               { expiresAt: { lte: readAt } },
+              { deletedAt: { not: null } },
             ],
           }
-        : { expiresAt: { lte: readAt } }),
+        : {
+            OR: [
+              { expiresAt: { lte: readAt } },
+              { deletedAt: { not: null } },
+            ],
+          }),
     },
     select: { id: true },
-    take: 200,
+    take: 500,
   });
 
   if (toPurge.length) {
     purgedIds = toPurge.map((m) => m.id);
-    await Promise.all([
-      prisma.attachment.deleteMany({ where: { messageId: { in: purgedIds } } }),
-      prisma.message.updateMany({
-        where: { id: { in: purgedIds } },
-        data: { body: "", deletedAt: readAt, editedAt: null, expiresAt: null },
-      }),
-    ]);
+    // Hard-delete so chat is completely cleared with no "This message was deleted" bubbles.
+    await prisma.message.deleteMany({ where: { id: { in: purgedIds } } });
   }
 
   try {

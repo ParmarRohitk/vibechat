@@ -28,6 +28,26 @@ type AdminStats = {
   totalNotifications: number;
   totalAttachments: number;
   totalBlocks: number;
+  pendingDeletionRequests: number;
+};
+
+type AdminDeletionMessage = {
+  id: string;
+  senderRole: string;
+  body: string;
+  createdAt: string;
+};
+
+type AdminDeletionRequest = {
+  id: string;
+  userId: string;
+  reason: string;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  createdAt: string;
+  updatedAt: string;
+  reviewedAt: string | null;
+  user: { id: string; name: string | null; username: string | null; email: string | null };
+  messages: AdminDeletionMessage[];
 };
 
 type AdminUser = {
@@ -85,9 +105,10 @@ type Overview = {
   conversations: AdminConversation[];
   messages: AdminMessage[];
   blocks: AdminBlock[];
+  deletionRequests: AdminDeletionRequest[];
 };
 
-type Tab = "users" | "conversations" | "messages" | "blocks";
+type Tab = "users" | "conversations" | "messages" | "blocks" | "deletions";
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
@@ -128,6 +149,7 @@ export function AdminDashboard({
   const [tab, setTab] = useState<Tab>("users");
   const [search, setSearch] = useState("");
   const [actionBusyKey, setActionBusyKey] = useState("");
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
 
   const loadOverview = useCallback(async () => {
     setLoadingOverview(true);
@@ -285,6 +307,44 @@ export function AdminDashboard({
     }
   }
 
+  async function handleDeletionAction(
+    req: AdminDeletionRequest,
+    action: "message" | "approve" | "reject",
+  ) {
+    const draftMsg = (replyDrafts[req.id] ?? "").trim();
+    if (action === "message" && !draftMsg) return;
+    const label = req.user.username ? `@${req.user.username}` : req.user.email || req.userId;
+    if (action === "approve" && !window.confirm(`Approve deletion and permanently remove ${label} and all of their data?`)) {
+      return;
+    }
+    setActionBusyKey(`delreq:${req.id}:${action}`);
+    setError("");
+    try {
+      await jsonRequest(`/api/admin/deletion-requests/${req.id}`, {
+        method: "POST",
+        body: JSON.stringify({
+          action,
+          ...(draftMsg ? { message: draftMsg } : {}),
+        }),
+      });
+      if (action === "message" || action === "reject") {
+        setReplyDrafts((prev) => ({ ...prev, [req.id]: "" }));
+      }
+      setStatus(
+        action === "approve"
+          ? `Approved deletion & removed ${label}.`
+          : action === "reject"
+            ? `Rejected request & restored access for ${label}.`
+            : `Sent support message to ${label}.`,
+      );
+      await loadOverview();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not process deletion request.");
+    } finally {
+      setActionBusyKey("");
+    }
+  }
+
   async function removeBlock(block: AdminBlock) {
     setActionBusyKey(`block:${block.blockerId}:${block.blockedId}`);
     setError("");
@@ -343,6 +403,17 @@ export function AdminDashboard({
         .toLowerCase()
         .includes(normalizedQuery),
     );
+  }, [overview, normalizedQuery]);
+
+  const filteredDeletionRequests = useMemo(() => {
+    if (!overview) return [];
+    if (!normalizedQuery) return overview.deletionRequests;
+    return overview.deletionRequests.filter((r) => {
+      const msgText = r.messages.map((m) => m.body).join(" ");
+      return `${r.user.name ?? ""} ${r.user.username ?? ""} ${r.user.email ?? ""} ${r.reason} ${r.status} ${msgText}`
+        .toLowerCase()
+        .includes(normalizedQuery);
+    });
   }, [overview, normalizedQuery]);
 
   if (!authenticated) {
@@ -458,6 +529,7 @@ export function AdminDashboard({
             <div className="admin-stat-card"><span>Pending Requests</span><strong>{overview.stats.pendingRequests}</strong><small>{overview.stats.declinedRequests} declined</small></div>
             <div className="admin-stat-card"><span>Messages</span><strong>{overview.stats.totalMessages}</strong><small>{overview.stats.totalAttachments} attachments</small></div>
             <div className="admin-stat-card"><span>Notifications</span><strong>{overview.stats.totalNotifications}</strong><small>{overview.stats.totalBlocks} blocked pairs</small></div>
+            <div className="admin-stat-card"><span>Deletion Requests</span><strong>{overview.stats.pendingDeletionRequests}</strong><small>{overview.deletionRequests.length} total</small></div>
           </section>
         ) : null}
 
@@ -474,6 +546,9 @@ export function AdminDashboard({
             </button>
             <button type="button" className={`admin-tab${tab === "blocks" ? " admin-tab-active" : ""}`} onClick={() => setTab("blocks")}>
               Blocks <span>{overview?.blocks.length ?? 0}</span>
+            </button>
+            <button type="button" className={`admin-tab${tab === "deletions" ? " admin-tab-active" : ""}`} onClick={() => setTab("deletions")}>
+              Deletion Requests <span>{overview?.stats.pendingDeletionRequests ?? 0}</span>
             </button>
           </div>
           <div className="admin-search">
@@ -648,7 +723,7 @@ export function AdminDashboard({
                 </tbody>
               </table>
             </div>
-          ) : (
+          ) : tab === "blocks" ? (
             <div className="admin-table-wrap">
               <table className="admin-table">
                 <thead>
@@ -682,6 +757,70 @@ export function AdminDashboard({
                   ) : null}
                 </tbody>
               </table>
+            </div>
+          ) : (
+            <div className="admin-deletions-list">
+              {filteredDeletionRequests.map((req) => (
+                <article key={req.id} className="admin-deletion-card">
+                  <div className="admin-deletion-head">
+                    <div>
+                      <strong>{req.user.username ? `@${req.user.username}` : req.user.name ?? "User"}</strong>
+                      <small className="admin-muted-cell">{req.user.email} · Reason: {req.reason}</small>
+                    </div>
+                    <span className={`admin-pill${req.status === "REJECTED" ? " admin-pill-ok" : req.status === "PENDING" ? " admin-pill-bad" : ""}`}>
+                      {req.status}
+                    </span>
+                  </div>
+                  <div className="admin-deletion-messages">
+                    {req.messages.map((m) => (
+                      <div key={m.id} className={`deletion-msg${m.senderRole === "ADMIN" ? " deletion-msg-admin" : " deletion-msg-user"}`}>
+                        <div className="deletion-msg-meta">
+                          <strong>{m.senderRole === "ADMIN" ? "Admin reply" : req.user.username ? `@${req.user.username}` : "User"}</strong>
+                          <time>{fmtDate(m.createdAt)}</time>
+                        </div>
+                        <p>{m.body}</p>
+                      </div>
+                    ))}
+                  </div>
+                  {req.status === "PENDING" ? (
+                    <div className="admin-deletion-controls">
+                      <input
+                        type="text"
+                        placeholder="Write a reply to the user (admin identity stays hidden)..."
+                        value={replyDrafts[req.id] ?? ""}
+                        onChange={(event) => setReplyDrafts((prev) => ({ ...prev, [req.id]: event.target.value }))}
+                      />
+                      <button
+                        type="button"
+                        className="request-approve-btn"
+                        disabled={!(replyDrafts[req.id] ?? "").trim() || actionBusyKey === `delreq:${req.id}:message`}
+                        onClick={() => void handleDeletionAction(req, "message")}
+                      >
+                        Send reply
+                      </button>
+                      <button
+                        type="button"
+                        className="request-decline-btn"
+                        disabled={actionBusyKey === `delreq:${req.id}:reject`}
+                        onClick={() => void handleDeletionAction(req, "reject")}
+                      >
+                        Reject &amp; unlock
+                      </button>
+                      <button
+                        type="button"
+                        className="admin-danger-btn"
+                        disabled={actionBusyKey === `delreq:${req.id}:approve`}
+                        onClick={() => void handleDeletionAction(req, "approve")}
+                      >
+                        <Trash2 size={13} /> Approve &amp; delete
+                      </button>
+                    </div>
+                  ) : null}
+                </article>
+              ))}
+              {!filteredDeletionRequests.length ? (
+                <div className="admin-empty">No account deletion requests found.</div>
+              ) : null}
             </div>
           )}
         </section>

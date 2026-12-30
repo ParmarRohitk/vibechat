@@ -21,11 +21,10 @@ export async function POST(_request: Request, { params }: RouteContext) {
   const expired = await prisma.message.findMany({
     where: {
       conversationId,
-      expiresAt: { lte: now },
-      deletedAt: null,
+      OR: [{ expiresAt: { lte: now } }, { deletedAt: { not: null } }],
     },
     select: { id: true },
-    take: 200,
+    take: 500,
   });
 
   if (!expired.length) {
@@ -33,13 +32,8 @@ export async function POST(_request: Request, { params }: RouteContext) {
   }
 
   const purgedIds = expired.map((m) => m.id);
-  await Promise.all([
-    prisma.attachment.deleteMany({ where: { messageId: { in: purgedIds } } }),
-    prisma.message.updateMany({
-      where: { id: { in: purgedIds } },
-      data: { body: "", deletedAt: now, editedAt: null, expiresAt: null },
-    }),
-  ]);
+  // Hard-delete so messages are completely cleared from chat (no placeholder bubbles).
+  await prisma.message.deleteMany({ where: { id: { in: purgedIds } } });
 
   try {
     await getPusher().trigger(conversationChannel(conversationId), "messages:purged", {

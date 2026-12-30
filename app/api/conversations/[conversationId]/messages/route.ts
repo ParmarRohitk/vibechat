@@ -1,6 +1,7 @@
 import { HeadObjectCommand } from "@aws-sdk/client-s3";
 import { after } from "next/server";
 import { auth } from "@/lib/auth";
+import { hasPendingDeletionRequest } from "@/lib/account-status";
 import { getConversationMembership } from "@/lib/conversations";
 import { errorResponse } from "@/lib/http";
 import { prisma } from "@/lib/prisma";
@@ -46,24 +47,23 @@ export async function GET(request: Request, { params }: RouteContext) {
 
   const now = new Date();
   const expired = await prisma.message.findMany({
-    where: { conversationId, expiresAt: { lte: now }, deletedAt: null },
+    where: {
+      conversationId,
+      OR: [{ expiresAt: { lte: now } }, { deletedAt: { not: null } }],
+    },
     select: { id: true },
-    take: 200,
+    take: 500,
   });
   if (expired.length) {
     const expiredIds = expired.map((m) => m.id);
-    await Promise.all([
-      prisma.attachment.deleteMany({ where: { messageId: { in: expiredIds } } }),
-      prisma.message.updateMany({
-        where: { id: { in: expiredIds } },
-        data: { body: "", deletedAt: now, editedAt: null, expiresAt: null },
-      }),
-    ]);
+    // Hard-delete expired/deleted messages so chat stays completely clean.
+    await prisma.message.deleteMany({ where: { id: { in: expiredIds } } });
   }
 
   const messages = await prisma.message.findMany({
     where: {
       conversationId,
+      deletedAt: null,
       OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
       ...(cursor ? { createdAt: { lt: new Date(cursor) } } : {}),
       ...(search
@@ -78,8 +78,8 @@ export async function GET(request: Request, { params }: RouteContext) {
     orderBy: { createdAt: "desc" },
     take: 51,
     include: {
-      sender: { select: { id: true, name: true, image: true } },
-      replyTo: { select: { id: true, body: true, sender: { select: { name: true } } } },
+      sender: { select: { id: true, name: true, username: true, image: true } },
+      replyTo: { select: { id: true, body: true, sender: { select: { name: true, username: true } } } },
       attachments: { select: { id: true, fileName: true, contentType: true, size: true } },
       reactions: { select: { id: true, emoji: true, userId: true } },
       receipts: { select: { userId: true, deliveredAt: true, readAt: true } },
@@ -140,6 +140,7 @@ export async function POST(request: Request, { params }: RouteContext) {
   };
 
   let allowed = false;
+  let locked = false;
   let conversation: {
     status: string;
     disappearMode: "OFF" | "AFTER_SEEN" | "TIMER";
@@ -149,17 +150,19 @@ export async function POST(request: Request, { params }: RouteContext) {
       user: {
         id: string;
         name: string | null;
+        username: string | null;
         image: string | null;
         blocks: { blockerId: string }[];
         blockedBy: { blockerId: string }[];
       };
     }[];
   } | null = null;
-  let replyTarget: { id: string; body: string; sender: { name: string | null } } | null = null;
+  let replyTarget: { id: string; body: string; sender: { name: string | null; username: string | null } } | null = null;
 
   try {
-    [allowed, conversation, replyTarget] = await Promise.all([
+    [allowed, locked, conversation, replyTarget] = await Promise.all([
       checkRateLimit(`message:${session.user.id}`, 60, 60 * 1000),
+      hasPendingDeletionRequest(session.user.id),
       prisma.conversation.findUnique({
         where: { id: conversationId },
         select: {
@@ -173,6 +176,7 @@ export async function POST(request: Request, { params }: RouteContext) {
                 select: {
                   id: true,
                   name: true,
+                  username: true,
                   image: true,
                   blocks: { where: { blockedId: session.user.id }, select: { blockerId: true }, take: 1 },
                   blockedBy: { where: { blockerId: session.user.id }, select: { blockerId: true }, take: 1 },
@@ -185,7 +189,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       parsed.data.replyToId
         ? prisma.message.findFirst({
             where: { id: parsed.data.replyToId, conversationId, deletedAt: null },
-            select: { id: true, body: true, sender: { select: { name: true } } },
+            select: { id: true, body: true, sender: { select: { name: true, username: true } } },
           })
         : Promise.resolve(null),
       verifyAttachments(),
@@ -198,6 +202,9 @@ export async function POST(request: Request, { params }: RouteContext) {
     return errorResponse("The uploaded file could not be verified.", 400);
   }
 
+  if (locked) {
+    return errorResponse("Your account is restricted while your deletion request is under review.", 403);
+  }
   if (!allowed) {
     return errorResponse("You're sending messages too quickly. Try again in a minute.", 429);
   }
@@ -259,6 +266,7 @@ export async function POST(request: Request, { params }: RouteContext) {
     sender: {
       id: senderMember.user.id,
       name: senderMember.user.name,
+      username: senderMember.user.username,
       image: senderMember.user.image,
     },
     replyTo: replyTarget,

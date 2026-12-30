@@ -1,11 +1,16 @@
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { safeRedirectPath } from "@/lib/security";
 import { AuthForm } from "@/components/auth-form";
 
 export const dynamic = "force-dynamic";
 
-export default async function LoginPage() {
-  const session = await auth();
-  if (session?.user?.id) redirect("/chat");
+type Props = { searchParams: Promise<{ next?: string }> };
+
+export default async function LoginPage({ searchParams }: Props) {
+  const [session, query] = await Promise.all([auth(), searchParams]);
+  if (session?.user?.id) {
+    redirect(safeRedirectPath(query.next, "/chat"));
+  }
   return <AuthForm mode="login" />;
 }

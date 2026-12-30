@@ -490,6 +490,74 @@ a { color: inherit; text-decoration: none; }
 .gif-anim-pop { display: inline-block; animation: gif-pop 0.9s ease-in-out infinite; }
 .gif-anim-spin { display: inline-block; animation: spin 2s linear infinite; }
 
+.shared-profile-card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 24px 12px 10px; text-align: center; }
+.shared-profile-card strong { font-size: 16px; color: var(--ink); }
+.shared-profile-card p { margin: 0; font-size: 11px; color: var(--muted-dark); line-height: 1.5; max-width: 300px; }
+.shared-profile-card .primary-button { margin-top: 6px; }
+.danger-zone-row { display: flex; justify-content: center; margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.deletion-radio-group { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+.deletion-radio-option { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 11px; color: var(--ink); cursor: pointer; }
+.deletion-radio-active { border-color: var(--red); background: #fff5f5; color: #9c2b35; }
+.deletion-radio-option input { margin: 0; accent-color: var(--red); }
+
+.deletion-lock-page { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--paper); color: var(--ink); }
+.deletion-lock-card { width: min(560px, 100%); display: flex; flex-direction: column; gap: 14px; padding: 26px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); }
+.deletion-lock-head { display: flex; align-items: flex-start; gap: 12px; }
+.deletion-lock-icon { width: 42px; height: 42px; flex: none; display: grid; place-items: center; border-radius: 12px; background: #fff0f1; color: var(--red); }
+.deletion-lock-head h1 { margin: 4px 0 4px; font-size: 20px; letter-spacing: -.5px; }
+.deletion-lock-head p { margin: 0; font-size: 11px; color: var(--muted-dark); line-height: 1.5; }
+.deletion-meta-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); font-size: 10px; color: var(--muted-dark); }
+.deletion-meta-bar > span:first-child { display: inline-flex; align-items: center; gap: 5px; }
+.deletion-thread { display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow-y: auto; padding: 4px 2px; }
+.deletion-msg { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--paper); }
+.deletion-msg-admin { border-color: #c5cdf6; background: var(--accent-soft); }
+.deletion-msg-user { background: var(--surface-soft); }
+.deletion-msg-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 9px; color: var(--muted-dark); }
+.deletion-msg-meta strong { color: var(--ink); font-size: 10px; }
+.deletion-msg p { margin: 0; font-size: 11px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.deletion-reply-form { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.deletion-reply-form label { font-size: 10px; font-weight: 700; color: var(--muted-dark); }
+.deletion-reply-form textarea { width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 11px; resize: vertical; }
+.deletion-lock-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.deletion-lock-actions .primary-button { margin-top: 0; }
+.deletion-signout { margin-left: auto; color: var(--red); }
+
+.admin-deletions-list { display: flex; flex-direction: column; gap: 12px; padding: 14px; }
+.admin-deletion-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.admin-deletion-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.admin-deletion-messages { display: flex; flex-direction: column; gap: 6px; }
+.admin-deletion-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--line); }
+.admin-deletion-controls input { flex: 1; min-width: 220px; height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 11px; }
+
+.heading-actions { display: flex; align-items: center; gap: 6px; }
+.invite-header-btn { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--muted-dark); cursor: pointer; transition: background .16s, color .16s, border-color .16s; }
+.invite-header-btn:hover { background: var(--accent-soft); color: var(--accent-dark); border-color: #c5cdf6; }
+.no-chat-buttons { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 22px; }
+.no-chat-buttons .primary-button { margin-top: 0; }
+.no-chat-invite-btn { height: 39px; padding: 0 14px; font-size: 10px; }
+.invite-divider-action { display: flex; justify-content: center; margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+
+.invite-modal-body { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; }
+.invite-description { margin: 0; color: var(--muted-dark); font-size: 11px; line-height: 1.55; }
+.invite-username-tip { margin: 0; }
+.invite-field-label { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
+.invite-field-label label, .invite-label { color: #5c616c; font-size: 10px; font-weight: 700; }
+.invite-regen-btn { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; color: var(--accent); font-size: 10px; font-weight: 650; cursor: pointer; padding: 0; }
+.invite-regen-btn:hover { color: var(--accent-dark); text-decoration: underline; }
+.invite-link-row { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+.invite-link-icon { flex: none; color: var(--muted); }
+.invite-link-row input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 10px; }
+.invite-copy-btn { height: 30px; flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 0 11px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font-size: 10px; font-weight: 650; cursor: pointer; transition: background .15s; }
+.invite-copy-btn:hover { background: var(--accent-dark); }
+.invite-copy-done { background: var(--green); }
+.invite-copy-done:hover { background: #3f936c; }
+.invite-note-input { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); font-size: 10px; resize: vertical; }
+.invite-share-header { display: flex; align-items: center; justify-content: space-between; margin-top: 2px; font-size: 10px; font-weight: 700; color: var(--muted-dark); }
+.invite-social-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.invite-social-btn { height: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-radius: 8px; font-size: 11px; font-weight: 650; text-decoration: none; transition: transform .14s, opacity .14s; }
+.invite-social-btn:hover { transform: translateY(-1px); opacity: .92; }
+.invite-native-btn { margin-top: 4px; }
+
 @media (max-width: 980px) {
   .chat-app { grid-template-columns: 290px minmax(0, 1fr); }
   .header-search { width: 145px; }

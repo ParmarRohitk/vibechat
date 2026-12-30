@@ -40,14 +40,12 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
   if (!message || message.senderId !== session.user.id || message.deletedAt) {
     return errorResponse("Message not found.", 404);
   }
-  await prisma.message.update({
-    where: { id: messageId },
-    data: { body: "", deletedAt: new Date(), editedAt: null },
-  });
+  await prisma.message.delete({ where: { id: messageId } });
   try {
-    await getPusher().trigger(conversationChannel(message.conversationId), "message:deleted", {
-      id: message.id,
+    await getPusher().trigger(conversationChannel(message.conversationId), "messages:purged", {
       conversationId: message.conversationId,
+      messageIds: [message.id],
+      reason: "deleted",
     });
   } catch (error) {
     console.error("Message was deleted but realtime delivery failed", error);

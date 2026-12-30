@@ -84,6 +84,11 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
   const params = new URLSearchParams(search);
   const token = params.get("token") ?? "";
   const emailParam = params.get("email") ?? "";
+  const nextParam = params.get("next") ?? "";
+  const safeNext =
+    nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//") && !nextParam.includes("\\")
+      ? nextParam
+      : "/chat";
   const verificationStarted = useRef(false);
 
   useEffect(() => {
@@ -111,10 +116,10 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
           email,
           password,
           redirect: false,
-          redirectTo: "/chat",
+          redirectTo: safeNext,
         });
         if (result?.error) throw new Error("Sign-in failed. Check your details and verify your email.");
-        router.replace("/chat");
+        router.replace(safeNext);
         return;
       }
 
@@ -140,7 +145,7 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
     setBusy(true);
     setError("");
     try {
-      await signIn("google", { redirectTo: "/chat" });
+      await signIn("google", { redirectTo: safeNext });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Google sign-in is unavailable.");
       setBusy(false);

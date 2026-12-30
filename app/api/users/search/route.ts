@@ -25,7 +25,7 @@ export async function GET(request: Request) {
         ],
       },
     },
-    select: { id: true, name: true, username: true, image: true },
+    select: { id: true, name: true, username: true, bio: true, image: true },
   });
   if (!user) return Response.json({ users: [] });
 

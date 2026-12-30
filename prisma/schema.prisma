@@ -28,8 +28,9 @@ model User {
   passwordResetTokens PasswordResetToken[]
   notifications       Notification[]       @relation("NotificationRecipient")
   sentNotifications   Notification[]       @relation("NotificationActor")
-  blocks              BlockedUser[]        @relation("Blocker")
-  blockedBy           BlockedUser[]        @relation("Blocked")
+  blocks              BlockedUser[]            @relation("Blocker")
+  blockedBy           BlockedUser[]            @relation("Blocked")
+  deletionRequests    AccountDeletionRequest[]
 
   @@index([name])
 }
@@ -210,4 +211,36 @@ model RateLimit {
   resetAt DateTime
 
   @@index([resetAt])
+}
+
+enum DeletionRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model AccountDeletionRequest {
+  id         String                   @id @default(cuid())
+  userId     String
+  reason     String                   @db.VarChar(120)
+  status     DeletionRequestStatus    @default(PENDING)
+  createdAt  DateTime                 @default(now())
+  updatedAt  DateTime                 @updatedAt
+  reviewedAt DateTime?
+  user       User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages   DeletionRequestMessage[]
+
+  @@index([userId, status])
+  @@index([status, createdAt])
+}
+
+model DeletionRequestMessage {
+  id         String                 @id @default(cuid())
+  requestId  String
+  senderRole String                 @db.VarChar(16)
+  body       String                 @db.Text
+  createdAt  DateTime               @default(now())
+  request    AccountDeletionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([requestId, createdAt])
 }
