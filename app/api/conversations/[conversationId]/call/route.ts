@@ -41,7 +41,7 @@ export async function POST(request: Request, { params }: RouteContext) {
   if (!parsed.success) return errorResponse("Invalid call signal.");
 
   const [allowed, locked, conversation] = await Promise.all([
-    checkRateLimit(`call:${session.user.id}`, 120, 60 * 1000),
+    checkRateLimit(`call:${session.user.id}`, 300, 60 * 1000),
     hasPendingDeletionRequest(session.user.id),
     prisma.conversation.findUnique({
       where: { id: conversationId },

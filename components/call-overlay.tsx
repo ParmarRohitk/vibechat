@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Mic,
   MicOff,
@@ -8,13 +8,14 @@ import {
   PhoneOff,
   Video,
   VideoOff,
+  Volume2,
 } from "lucide-react";
 
 export type CallState = {
   callId: string;
   conversationId: string;
   callType: "voice" | "video";
-  status: "outgoing" | "incoming" | "connecting" | "connected";
+  status: "outgoing" | "incoming" | "connecting" | "reconnecting" | "connected";
   partner: {
     id: string;
     name: string | null;
@@ -50,12 +51,14 @@ function displayHandle(partner: CallState["partner"]) {
 }
 
 function initials(label: string) {
-  return label
-    .replace(/^@/, "")
-    .split(/[\s_]+/)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase() ?? "")
-    .join("") || "?";
+  return (
+    label
+      .replace(/^@/, "")
+      .split(/[\s_]+/)
+      .slice(0, 2)
+      .map((p) => p[0]?.toUpperCase() ?? "")
+      .join("") || "?"
+  );
 }
 
 export function CallOverlay({
@@ -74,24 +77,73 @@ export function CallOverlay({
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
+  const [audioBlocked, setAudioBlocked] = useState(false);
 
-  useEffect(() => {
-    if (localVideoRef.current) {
-      localVideoRef.current.srcObject = localStream;
-    }
-  }, [localStream]);
+  const isVideo = call.callType === "video";
+  const showRemoteVideo = Boolean(isVideo && remoteStream);
 
+  // Attach local video stream whenever stream/status/camera state changes
   useEffect(() => {
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = remoteStream;
+    const el = localVideoRef.current;
+    if (!el) return;
+    if (el.srcObject !== localStream) {
+      el.srcObject = localStream;
     }
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.srcObject = remoteStream;
+    if (localStream) {
+      void el.play().catch(() => undefined);
     }
-  }, [remoteStream]);
+  }, [localStream, call.status, cameraOff, showRemoteVideo]);
+
+  // Attach remote stream to a SINGLE active media element (video OR audio) to prevent echo/double playback
+  useEffect(() => {
+    if (showRemoteVideo) {
+      const audioEl = remoteAudioRef.current;
+      if (audioEl) {
+        audioEl.srcObject = null;
+      }
+      const videoEl = remoteVideoRef.current;
+      if (!videoEl || !remoteStream) return;
+      if (videoEl.srcObject !== remoteStream) {
+        videoEl.srcObject = remoteStream;
+      }
+      videoEl.muted = false;
+      videoEl.volume = 1;
+      void videoEl
+        .play()
+        .then(() => setAudioBlocked(false))
+        .catch(() => setAudioBlocked(true));
+      return;
+    }
+
+    const videoEl = remoteVideoRef.current;
+    if (videoEl) {
+      videoEl.srcObject = null;
+    }
+    const audioEl = remoteAudioRef.current;
+    if (!audioEl || !remoteStream) return;
+    if (audioEl.srcObject !== remoteStream) {
+      audioEl.srcObject = remoteStream;
+    }
+    audioEl.muted = false;
+    audioEl.volume = 1;
+    void audioEl
+      .play()
+      .then(() => setAudioBlocked(false))
+      .catch(() => setAudioBlocked(true));
+  }, [remoteStream, showRemoteVideo, call.status]);
+
+  function unlockAudio() {
+    const el = showRemoteVideo ? remoteVideoRef.current : remoteAudioRef.current;
+    if (!el) return;
+    el.muted = false;
+    el.volume = 1;
+    void el
+      .play()
+      .then(() => setAudioBlocked(false))
+      .catch(() => undefined);
+  }
 
   const handle = displayHandle(call.partner);
-  const isVideo = call.callType === "video";
   const statusText =
     call.status === "incoming"
       ? `Incoming ${isVideo ? "video" : "voice"} call...`
@@ -99,15 +151,22 @@ export function CallOverlay({
         ? `Calling ${handle}...`
         : call.status === "connecting"
           ? "Connecting..."
-          : formatDuration(elapsedSeconds);
+          : call.status === "reconnecting"
+            ? "Reconnecting..."
+            : formatDuration(elapsedSeconds);
 
   return (
-    <div className="call-backdrop" role="dialog" aria-modal="true" aria-label={`${isVideo ? "Video" : "Voice"} call with ${handle}`}>
-      <div className={`call-card${isVideo && call.status === "connected" ? " call-card-video" : ""}`}>
-        {/* Hidden audio sink ensures voice works reliably even when video element is not mounted */}
-        <audio ref={remoteAudioRef} autoPlay playsInline />
+    <div
+      className="call-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${isVideo ? "Video" : "Voice"} call with ${handle}`}
+    >
+      <div className={`call-card${showRemoteVideo ? " call-card-video" : ""}`}>
+        {/* Only active when NOT rendering the remote video element (prevents duplicate audio echo) */}
+        <audio ref={remoteAudioRef} autoPlay playsInline style={{ display: "none" }} />
 
-        {isVideo && remoteStream ? (
+        {showRemoteVideo ? (
           <div className="call-video-stage">
             <video
               ref={remoteVideoRef}
@@ -131,7 +190,9 @@ export function CallOverlay({
           </div>
         ) : (
           <div className="call-voice-stage">
-            <div className={`call-avatar-ring${call.status === "incoming" || call.status === "outgoing" ? " call-ring-pulse" : ""}`}>
+            <div
+              className={`call-avatar-ring${call.status === "incoming" || call.status === "outgoing" ? " call-ring-pulse" : ""}`}
+            >
               {call.partner.image ? (
                 <span
                   className="call-avatar"
@@ -157,6 +218,12 @@ export function CallOverlay({
             ) : null}
           </div>
         )}
+
+        {audioBlocked ? (
+          <button type="button" className="call-unmute-btn" onClick={unlockAudio}>
+            <Volume2 size={15} /> Tap to enable sound
+          </button>
+        ) : null}
 
         <div className="call-controls">
           {call.status === "incoming" ? (

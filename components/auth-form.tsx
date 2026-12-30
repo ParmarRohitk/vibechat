@@ -187,11 +187,11 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
               <span className="google-g">G</span> Continue with Google
             </button>
           ) : null}
-          {mode === "login" || mode === "register" ? <div className="auth-divider"><span />or with email<span /></div> : null}
+          {/* {mode === "login" || mode === "register" ? <div className="auth-divider"><span />or with email<span /></div> : null} */}
           {status ? <div className="form-message success-message"><CheckCircle2 size={17} />{status}</div> : null}
           {mode === "register" && status ? <p className="auth-followup">Email didn&apos;t arrive? <Link href="/verify-email">Send another verification link</Link></p> : null}
           {error ? <div className="form-message error-message" role="alert">{error}</div> : null}
-          {mode === "verify" && (!token || error) ? (
+          {/* {mode === "verify" && (!token || error) ? (
             <form className="auth-form" onSubmit={submit}>
               <label>Email address</label>
               <div className="input-wrap"><Mail size={17} /><input type="email" autoComplete="email" required value={email || emailParam} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" /></div>
@@ -218,7 +218,7 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
                 {busy ? <LoaderCircle className="spin" size={18} /> : details.action}<ArrowRight size={17} />
               </button>
             </form>
-          ) : !status ? <div className="verification-pending"><Mail size={20} /><span>Open the link in your verification email. It expires in 24 hours.</span></div> : null}
+          ) : !status ? <div className="verification-pending"><Mail size={20} /><span>Open the link in your verification email. It expires in 24 hours.</span></div> : null} */}
           <p className="auth-privacy">By continuing, you agree to keep it kind and keep it private.</p>
         </div>
         <div className="auth-footer"><span>© 2026 VibeChat</span><span>Made for the people who matter.</span></div>

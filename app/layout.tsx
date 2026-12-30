@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
-    statusBarStyle: "default",
+    statusBarStyle: "black-translucent",
     title: "VibeChat",
   },
   icons: {
@@ -22,11 +22,29 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#6375dc",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#6375dc" },
+    { media: "(prefers-color-scheme: dark)", color: "#171a22" },
+  ],
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  interactiveWidget: "resizes-content",
 };
+
+const themeInitScript = `
+(function() {
+  try {
+    var mode = localStorage.getItem("vibe-theme") || "system";
+    var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    var isDark = mode === "dark" || (mode === "system" && prefersDark);
+    var root = document.documentElement;
+    root.classList.toggle("theme-dark", isDark);
+    root.classList.toggle("theme-light", !isDark);
+    root.style.colorScheme = isDark ? "dark" : "light";
+  } catch (e) {}
+})();
+`;
 
 export default function RootLayout({
   children,
@@ -34,7 +52,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+      </head>
       <body>{children}</body>
     </html>
   );
