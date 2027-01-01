@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { buildSecurityHeaders, isSameOriginRequest } from "@/lib/security";
+import { isProtectedPath, PROTECTED_ROUTE_HEADERS } from "@/lib/privacy";
 
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const AUTH_PAGES = new Set([
@@ -19,8 +20,10 @@ function applySecurityHeaders(response: NextResponse, request: NextRequest) {
   for (const [key, value] of Object.entries(headers)) {
     response.headers.set(key, value);
   }
-  if (request.nextUrl.pathname.startsWith("/api/") || request.nextUrl.pathname.startsWith("/admin")) {
-    response.headers.set("Cache-Control", "no-store, max-age=0");
+  if (isProtectedPath(request.nextUrl.pathname)) {
+    for (const { key, value } of PROTECTED_ROUTE_HEADERS) {
+      response.headers.set(key, value);
+    }
   }
   return response;
 }

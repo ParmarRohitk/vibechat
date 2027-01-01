@@ -715,6 +715,66 @@ a { color: inherit; text-decoration: none; }
   .media-attachment-video { max-width: 240px; }
 }
 
+/* App PIN Lock */
+.applock-screen { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 20px; background: var(--surface); }
+.applock-card { width: 100%; max-width: 340px; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px 24px; border-radius: 18px; background: var(--paper); border: 1px solid var(--line); box-shadow: 0 20px 50px rgb(0 0 0 / 12%); text-align: center; }
+.applock-icon { width: 56px; height: 56px; display: grid; place-items: center; border-radius: 50%; background: rgb(99 117 220 / 14%); color: var(--primary); }
+.applock-card h2 { margin: 0; font-size: 20px; }
+.applock-card p { margin: 0; font-size: 13px; color: var(--muted); }
+.applock-card input { width: 100%; height: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 20px; letter-spacing: 0.35em; text-align: center; }
+.applock-btn { width: 100%; justify-content: center; }
+.applock-inline-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.applock-mini-input { width: 92px; height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 12px; }
+
+/* Media Placeholder in Chat */
+.media-placeholder { display: flex; align-items: center; gap: 10px; min-width: 190px; padding: 10px 14px; border-radius: 12px; border: 1px solid rgb(99 117 220 / 32%); background: rgb(99 117 220 / 10%); color: var(--ink); text-align: left; cursor: pointer; user-select: none; -webkit-touch-callout: none; }
+.message-mine .media-placeholder { background: rgb(255 255 255 / 16%); border-color: rgb(255 255 255 / 30%); color: #fff; }
+.media-placeholder.is-expired { opacity: 0.6; cursor: not-allowed; }
+.media-placeholder span { display: flex; flex-direction: column; gap: 1px; }
+.media-placeholder strong { font-size: 13px; }
+.media-placeholder small { font-size: 11px; opacity: 0.8; }
+
+/* Media Grid in Sidebar */
+.media-grid-panel { display: flex; flex-direction: column; gap: 14px; padding: 10px 6px; }
+.media-grid-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 28px 16px; text-align: center; color: var(--muted); font-size: 12px; }
+.media-chat-group { display: flex; flex-direction: column; gap: 8px; }
+.media-chat-group h3 { margin: 0; font-size: 12px; font-weight: 700; color: var(--muted-dark); padding: 0 4px; }
+.media-day-group { display: flex; flex-direction: column; gap: 6px; }
+.media-day-label { font-size: 10px; color: var(--muted); padding: 0 4px; }
+.media-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.media-card { position: relative; border-radius: 12px; border: 1px solid var(--line); background: var(--paper); overflow: hidden; }
+.media-card.is-expired { opacity: 0.6; }
+.media-card-open { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 12px 10px 10px; border: 0; background: transparent; color: var(--ink); text-align: left; cursor: pointer; }
+.media-card-open:disabled { cursor: not-allowed; }
+.media-card-icon { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; background: rgb(99 117 220 / 12%); color: var(--primary); }
+.media-card-title { width: 100%; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-card-meta { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: var(--muted); }
+.media-card-delete { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 7px; background: rgb(239 68 68 / 12%); color: #ef4444; cursor: pointer; }
+
+/* Protected Media Viewer + Anti-Capture Deterrents */
+.protected-viewer-backdrop { z-index: 160; }
+.protected-viewer-card { width: 100%; max-width: 720px; border-radius: 16px; overflow: hidden; background: #0d1017; color: #fff; border: 1px solid rgb(255 255 255 / 14%); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.protected-viewer-header { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; font-size: 12px; color: #d5d9e4; background: rgb(0 0 0 / 45%); }
+.protected-viewer-stage { position: relative; min-height: 280px; display: flex; align-items: center; justify-content: center; background: #000; overflow: hidden; transition: filter 0.15s ease; }
+.protected-viewer-stage.is-obscured .protected-media-element,
+.protected-viewer-stage.is-obscured .protected-audio-element { filter: blur(28px) brightness(0.3); opacity: 0.25; }
+.protected-media-element { width: 100%; max-height: 75dvh; object-fit: contain; pointer-events: auto; user-select: none; -webkit-user-drag: none; -webkit-touch-callout: none; }
+.protected-audio-element { width: min(90%, 420px); margin: 48px 0; }
+.protected-viewer-loading { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; }
+.protected-viewer-expired { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 48px 20px; color: #d5d9e4; }
+.protected-watermark { position: absolute; inset: 0; pointer-events: none; display: grid; grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(3, 1fr); align-items: center; justify-items: center; opacity: 0.16; font-size: 13px; font-weight: 700; color: #fff; transform: rotate(-18deg); user-select: none; }
+
+/* Camera Capture with Filters */
+.camera-filter-panel { display: flex; flex-direction: column; gap: 12px; }
+.camera-stage { position: relative; border-radius: 14px; overflow: hidden; background: #000; aspect-ratio: 4 / 3; display: flex; align-items: center; justify-content: center; }
+.camera-canvas, .camera-preview-media { width: 100%; height: 100%; object-fit: cover; }
+.filter-thumbs { display: flex; justify-content: center; gap: 10px; }
+.filter-thumb { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px; border-radius: 10px; border: 2px solid transparent; background: var(--paper); color: var(--muted-dark); font-size: 11px; font-weight: 600; cursor: pointer; }
+.filter-thumb canvas { border-radius: 7px; background: #111; }
+.filter-thumb.is-active { border-color: var(--primary); color: var(--primary); }
+.camera-mode-row { display: flex; justify-content: center; gap: 6px; }
+.view-limit-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: var(--muted-dark); }
+
 @media (max-width: 980px) {
   .chat-app { grid-template-columns: 290px minmax(0, 1fr); }
   .header-search { width: 145px; }

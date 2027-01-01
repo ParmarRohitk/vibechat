@@ -1,7 +1,6 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { signOut } from "next-auth/react";
 import { Clock, LoaderCircle, LogOut, RefreshCw, Send, ShieldAlert } from "lucide-react";
 
 type DeletionMessage = {
@@ -146,7 +145,11 @@ export function DeletionPendingScreen({
             <button type="button" className="text-button" onClick={() => void refresh()} disabled={refreshing}>
               <RefreshCw size={14} className={refreshing ? "spin" : ""} /> Refresh status
             </button>
-            <button type="button" className="text-button deletion-signout" onClick={() => void signOut({ redirectTo: "/login" })}>
+            <button type="button" className="text-button deletion-signout" onClick={() => {
+              void fetch("/api/auth/signout", { method: "POST" }).finally(() => {
+                window.location.replace("/login");
+              });
+            }}>
               <LogOut size={14} /> Sign out
             </button>
           </div>

@@ -7,6 +7,7 @@ import { errorResponse } from "@/lib/http";
 import { prisma } from "@/lib/prisma";
 import { conversationChannel, getPusher } from "@/lib/realtime";
 import { getStorage } from "@/lib/storage";
+import { inferMediaKind } from "@/lib/media/constants";
 import { countWords } from "@/lib/word-count";
 import { z } from "zod";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -18,6 +19,7 @@ const attachmentSchema = z.object({
   fileName: z.string().min(1).max(180),
   contentType: z.string().min(1).max(120).transform(normalizeContentType),
   size: z.number().int().positive().max(25 * 1024 * 1024),
+  viewLimit: z.union([z.literal(1), z.literal(2), z.literal(3), z.null()]).optional(),
 });
 const sendSchema = z.object({
   body: z.string().trim().max(5000).default(""),
@@ -91,6 +93,21 @@ export async function GET(request: Request, { params }: RouteContext) {
   });
   const hasMore = !search && messages.length > 50;
   const page = messages.slice(0, 50);
+  const allAttachmentIds = page.flatMap((m) => m.attachments.map((a) => a.id));
+  const mediaItems = allAttachmentIds.length
+    ? await prisma.mediaItem.findMany({
+        where: { ownerId: session.user.id, attachmentId: { in: allAttachmentIds } },
+        select: { id: true, attachmentId: true, kind: true, viewLimit: true, viewsUsed: true, status: true },
+      })
+    : [];
+  const mediaMap = new Map(mediaItems.map((item) => [item.attachmentId, item]));
+  const enrichedPage = page.map((message) => ({
+    ...message,
+    attachments: message.attachments.map((attachment) => ({
+      ...attachment,
+      mediaItem: mediaMap.get(attachment.id) ?? null,
+    })),
+  }));
   const receivedMessageIds = page
     .filter((message) => message.senderId !== session.user.id)
     .map((message) => message.id);
@@ -111,7 +128,7 @@ export async function GET(request: Request, { params }: RouteContext) {
       }
     }
   }
-  return Response.json({ messages: page.reverse(), hasMore });
+  return Response.json({ messages: enrichedPage.reverse(), hasMore });
 }
 
 export async function POST(request: Request, { params }: RouteContext) {
@@ -262,11 +279,99 @@ export async function POST(request: Request, { params }: RouteContext) {
           size: attachment.size,
           storageKey: attachment.key,
         })),
-        select: { id: true, fileName: true, contentType: true, size: true },
+        select: { id: true, fileName: true, contentType: true, size: true, storageKey: true },
       })
     : [];
 
-  const message = {
+  const senderMediaMap = new Map<string, { id: string; kind: "PHOTO" | "VIDEO" | "AUDIO"; viewLimit: number | null; viewsUsed: number; status: "ACTIVE" | "EXPIRED" }>();
+  const recipientMediaMap = new Map<string, { id: string; kind: "PHOTO" | "VIDEO" | "AUDIO"; viewLimit: number | null; viewsUsed: number; status: "ACTIVE" | "EXPIRED" }>();
+  const mediaRowsToCreate: {
+    ownerId: string;
+    senderId: string;
+    chatName: string;
+    conversationId: string;
+    messageId: string;
+    attachmentId: string;
+    s3Key: string;
+    fileName: string;
+    contentType: string;
+    size: number;
+    kind: "PHOTO" | "VIDEO" | "AUDIO";
+    caption: string;
+    viewLimit: number | null;
+  }[] = [];
+
+  for (let i = 0; i < createdAttachments.length; i++) {
+    const att = createdAttachments[i];
+    const kind = inferMediaKind(att.contentType);
+    if (!kind) continue;
+    const viewLimit = attachments[i]?.viewLimit ?? null;
+    const caption = parsed.data.body.slice(0, 500);
+    const senderLabel = senderMember.user.username ? `@${senderMember.user.username}` : (senderMember.user.name ?? "Direct chat");
+    const recipientLabel = recipient.user.username ? `@${recipient.user.username}` : (recipient.user.name ?? "Direct chat");
+    mediaRowsToCreate.push(
+      {
+        ownerId: session.user.id,
+        senderId: session.user.id,
+        chatName: recipientLabel,
+        conversationId,
+        messageId: created.id,
+        attachmentId: att.id,
+        s3Key: att.storageKey,
+        fileName: att.fileName,
+        contentType: att.contentType,
+        size: att.size,
+        kind,
+        caption,
+        viewLimit,
+      },
+      {
+        ownerId: recipient.userId,
+        senderId: session.user.id,
+        chatName: senderLabel,
+        conversationId,
+        messageId: created.id,
+        attachmentId: att.id,
+        s3Key: att.storageKey,
+        fileName: att.fileName,
+        contentType: att.contentType,
+        size: att.size,
+        kind,
+        caption,
+        viewLimit,
+      },
+    );
+  }
+
+  if (mediaRowsToCreate.length > 0) {
+    const insertedMedia = await prisma.mediaItem.createManyAndReturn({
+      data: mediaRowsToCreate,
+      select: { id: true, ownerId: true, attachmentId: true, kind: true, viewLimit: true, viewsUsed: true, status: true },
+    });
+    for (const row of insertedMedia) {
+      const meta = { id: row.id, kind: row.kind, viewLimit: row.viewLimit, viewsUsed: row.viewsUsed, status: row.status };
+      if (row.ownerId === session.user.id) senderMediaMap.set(row.attachmentId, meta);
+      else recipientMediaMap.set(row.attachmentId, meta);
+    }
+  }
+
+  const publicAttachmentsSender = createdAttachments.map(({ id, fileName, contentType, size }) => ({
+    id,
+    fileName,
+    contentType,
+    size,
+    mediaItem: senderMediaMap.get(id) ?? null,
+  }));
+  const publicAttachmentsRecipient = createdAttachments.map(({ id, fileName, contentType, size }) => ({
+    id,
+    fileName,
+    contentType,
+    size,
+    mediaItem: recipientMediaMap.get(id) ?? null,
+  }));
+
+  const hasMedia = mediaRowsToCreate.length > 0;
+  const baseMessage = {
     ...created,
     sender: {
       id: senderMember.user.id,
@@ -275,14 +380,15 @@ export async function POST(request: Request, { params }: RouteContext) {
       image: senderMember.user.image,
     },
     replyTo: replyTarget,
-    attachments: createdAttachments,
     reactions: [],
     receipts: [{ userId: recipient.userId, deliveredAt: null, readAt: null }],
   };
+  const message = { ...baseMessage, attachments: publicAttachmentsSender };
+  const realtimeMessage = { ...baseMessage, attachments: publicAttachmentsRecipient };
 
   let realtimeUnavailable = false;
   try {
-    await getPusher().trigger(conversationChannel(conversationId), "message:new", message);
+    await getPusher().trigger(conversationChannel(conversationId), "message:new", realtimeMessage);
   } catch (error) {
     realtimeUnavailable = true;
     console.error("Message was saved but realtime delivery failed", error);
@@ -325,7 +431,7 @@ export async function POST(request: Request, { params }: RouteContext) {
           data: {
             recipientId,
             actorId: senderId,
-            type: "message",
+            type: hasMedia ? "media" : "message",
             payload: { conversationId, messageId: created.id },
           },
           select: { id: true, type: true, payload: true, createdAt: true },

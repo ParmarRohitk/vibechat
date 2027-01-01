@@ -4,6 +4,7 @@ import { getActiveDeletionRequest } from "@/lib/account-status";
 import { prisma } from "@/lib/prisma";
 import { ChatShell } from "@/components/chat-shell";
 import { DeletionPendingScreen } from "@/components/deletion-pending-screen";
+import { AppLockGate } from "@/components/app-lock-gate";
 
 export const dynamic = "force-dynamic";
 
@@ -42,14 +43,16 @@ export default async function ChatPage() {
   }
 
   return (
-    <ChatShell
-      user={{
-        id: account.id,
-        name: account.name ?? "VibeChat member",
-        username: account.username ?? null,
-        email: account.email ?? "",
-        image: account.image ?? null,
-      }}
-    />
+    <AppLockGate>
+      <ChatShell
+        user={{
+          id: account.id,
+          name: account.name ?? "VibeChat member",
+          username: account.username ?? null,
+          email: account.email ?? "",
+          image: account.image ?? null,
+        }}
+      />
+    </AppLockGate>
   );
 }

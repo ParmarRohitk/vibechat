@@ -27,8 +27,6 @@ export type GifItem = {
 
 export type UsageMap = Record<string, { count: number; lastUsed: number }>;
 
-const STORAGE_KEY = "vibechat-media-usage-v1";
-
 export const EMOJI_ITEMS: EmojiItem[] = [
   { char: "😊", keywords: "smile happy warm", category: "Smileys" },
   { char: "😂", keywords: "laugh lol funny tears", category: "Smileys" },
@@ -185,26 +183,14 @@ export function getMediaPreviewLabel(body: string | null | undefined) {
   return `${parsed.item.emoji} GIF`;
 }
 
+let inMemoryMediaUsage: UsageMap = {};
+
 export function loadMediaUsage(): UsageMap {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") return {};
-    return parsed as UsageMap;
-  } catch {
-    return {};
-  }
+  return { ...inMemoryMediaUsage };
 }
 
 export function saveMediaUsage(usage: UsageMap) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(usage));
-  } catch {
-    // Ignore storage quota / privacy errors
-  }
+  inMemoryMediaUsage = { ...usage };
 }
 
 export function recordMediaUsage(current: UsageMap, kind: MediaKind, id: string): UsageMap {
