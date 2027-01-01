@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { auth } from "@/lib/auth";
 import { hasPendingDeletionRequest } from "@/lib/account-status";
 import { isBlockedBetween } from "@/lib/conversations";
@@ -15,6 +16,12 @@ const createSchema = z.object({
 export async function GET(request: Request) {
   const session = await auth();
   if (!session?.user?.id) return errorResponse("Sign in required.", 401);
+  const currentUserId = session.user.id;
+  after(async () => {
+    await prisma.user
+      .update({ where: { id: currentUserId }, data: { lastSeenAt: new Date() } })
+      .catch(() => undefined);
+  });
   const search = new URL(request.url).searchParams.get("search")?.trim().slice(0, 100);
   const normalizedSearch = search?.replace(/^@+/, "").toLowerCase();
 

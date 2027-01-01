@@ -17,6 +17,8 @@ export function getStorage() {
     region: S3_REGION,
     endpoint: S3_ENDPOINT || undefined,
     forcePathStyle: Boolean(S3_ENDPOINT),
+    requestChecksumCalculation: "WHEN_REQUIRED",
+    responseChecksumValidation: "WHEN_REQUIRED",
     credentials: {
       accessKeyId: S3_ACCESS_KEY_ID,
       secretAccessKey: S3_SECRET_ACCESS_KEY,

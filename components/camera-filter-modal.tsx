@@ -34,10 +34,7 @@ function drawFilteredFrame(
   ctx.globalAlpha = 1;
   ctx.filter = "none";
 
-  // Mirror selfie camera feed
-  ctx.translate(width, 0);
-  ctx.scale(-1, 1);
-
+  // Keep unmirrored so sender preview and receiver view match identically
   if (filter === "normal") {
     ctx.drawImage(video, 0, 0, width, height);
   } else if (filter === "beauty") {
@@ -120,7 +117,11 @@ export function CameraFilterModal({
       }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
+          video: {
+            width: { ideal: 720 },
+            height: { ideal: 1280 },
+            facingMode: "user",
+          },
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
         if (cancelled) {
@@ -328,8 +329,8 @@ export function CameraFilterModal({
                 onClick={() => setFilter(f.id)}
               >
                 <canvas
-                  width={72}
-                  height={54}
+                  width={48}
+                  height={64}
                   ref={(el) => {
                     thumbRefs.current[f.id] = el;
                   }}
