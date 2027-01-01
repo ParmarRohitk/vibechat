@@ -8,6 +8,7 @@ import {
   BarChart3,
   Bell,
   BellRing,
+  Bookmark,
   Camera,
   Check,
   CheckCheck,
@@ -43,6 +44,7 @@ import { MediaRecorderModal } from "./media-recorder-modal";
 import { CameraFilterModal, type ViewLimitOption } from "./camera-filter-modal";
 import { MediaGridPanel } from "./media-grid-panel";
 import { ProtectedMediaViewer, type ProtectedMediaMeta } from "./protected-media-viewer";
+import { ConfirmDialog } from "./confirm-dialog";
 import { compressImage } from "@/lib/media/compress-image";
 import { uploadFileSmart } from "@/lib/media/upload-client";
 import {
@@ -228,11 +230,19 @@ export function ChatShell({ user: initialUser }: Props) {
   const [modal, setModal] = useState<"new" | "profile" | "notifications" | "settings" | "shared-profile" | "delete-account" | "invite" | "analytics" | "voice-recorder" | "video-recorder" | "camera-filter" | null>(null);
   const [analyticsRefreshKey, setAnalyticsRefreshKey] = useState(0);
   const [mediaRefreshKey, setMediaRefreshKey] = useState(0);
+  const [mediaInitialView, setMediaInitialView] = useState<"all" | "bookmarked">("all");
   const [recorderBusy, setRecorderBusy] = useState(false);
   const [viewingMedia, setViewingMedia] = useState<ProtectedMediaMeta | null>(null);
   const [appLockEnabled, setAppLockEnabled] = useState(false);
   const [appLockPin, setAppLockPin] = useState("");
   const [appLockBusy, setAppLockBusy] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [settingsMode, setSettingsMode] = useState<"OFF" | "AFTER_SEEN" | "TIMER">("OFF");
   const [settingsSeconds, setSettingsSeconds] = useState<number>(60);
   const [settingsBusy, setSettingsBusy] = useState(false);
@@ -368,9 +378,9 @@ export function ChatShell({ user: initialUser }: Props) {
       if (params.get("action") === "new") setModal("new");
       const profileParam = params.get("profile")?.trim().replace(/^@+/, "").toLowerCase();
       if (profileParam && profileParam.length >= 3) {
-        if (user.username && profileParam === user.username.toLowerCase()) {
-          setProfileName(user.name);
-          setProfileUsername(user.username);
+        if (initialUser.username && profileParam === initialUser.username.toLowerCase()) {
+          setProfileName(initialUser.name);
+          setProfileUsername(initialUser.username);
           setModal("profile");
         } else {
           setSharedProfileLoading(true);
@@ -434,7 +444,7 @@ export function ChatShell({ user: initialUser }: Props) {
       window.removeEventListener("beforeinstallprompt", onBeforeInstall);
       window.removeEventListener("appinstalled", onAppInstalled);
     };
-  }, []);
+  }, [initialUser.name, initialUser.username]);
 
   useEffect(() => {
     if (!activeId || !activeApproved) return;
@@ -1254,32 +1264,6 @@ export function ChatShell({ user: initialUser }: Props) {
   }
 
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
-  function resolveFileContentType(file: File) {
-    if (file.type) {
-      const normalized = file.type.split(";")[0]?.trim().toLowerCase();
-      if (normalized) return normalized;
-    }
-    const ext = file.name.split(".").pop()?.toLowerCase();
-    const fallbackTypes: Record<string, string> = {
-      jpg: "image/jpeg",
-      jpeg: "image/jpeg",
-      png: "image/png",
-      webp: "image/webp",
-      gif: "image/gif",
-      pdf: "application/pdf",
-      txt: "text/plain",
-      docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      webm: "audio/webm",
-      ogg: "audio/ogg",
-      wav: "audio/wav",
-      mp3: "audio/mpeg",
-      m4a: "audio/mp4",
-      aac: "audio/aac",
-      mp4: "video/mp4",
-      mov: "video/quicktime",
-    };
-    return (ext && fallbackTypes[ext]) || "application/octet-stream";
-  }
 
   async function uploadFile(file: File) {
     const prepared = file.type.startsWith("image/") && file.type !== "image/gif"
@@ -1465,16 +1449,22 @@ export function ChatShell({ user: initialUser }: Props) {
     }
   }
 
-  async function deleteConversation() {
-    if (!activeId || !window.confirm("Delete this conversation and all of its messages for everyone?")) return;
-    try {
-      await requestJson(`/api/conversations/${activeId}`, { method: "DELETE" });
-      setActiveId("");
-      setMessages([]);
-      await refreshConversations();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not delete the conversation.");
-    }
+  function deleteConversation() {
+    if (!activeId) return;
+    const targetId = activeId;
+    setChatMenu(false);
+    setConfirmState({
+      title: "Delete conversation?",
+      description: "This will permanently delete this conversation and all of its messages for everyone.",
+      confirmLabel: "Delete conversation",
+      onConfirm: async () => {
+        await requestJson(`/api/conversations/${targetId}`, { method: "DELETE" });
+        setActiveId("");
+        setMessages([]);
+        await refreshConversations();
+        showToast("Conversation deleted.");
+      },
+    });
   }
 
   async function saveMessageSettings(event: FormEvent) {
@@ -1622,20 +1612,21 @@ export function ChatShell({ user: initialUser }: Props) {
     }
   }
 
-  async function deleteMessage(message: Message, scope: "me" | "everyone") {
-    const promptText =
-      scope === "everyone"
-        ? "Delete this message for everyone?"
-        : "Delete this message just for you?";
-    if (!window.confirm(promptText)) return;
-    try {
-      await requestJson(`/api/messages/${message.id}?scope=${scope}`, { method: "DELETE" });
-      setMessages((items) => items.filter((item) => item.id !== message.id));
-      void refreshConversations();
-      showToast(scope === "everyone" ? "Deleted for everyone." : "Deleted for you.");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not delete message.");
-    }
+  function deleteMessage(message: Message, scope: "me" | "everyone") {
+    setConfirmState({
+      title: scope === "everyone" ? "Delete for everyone?" : "Delete for you?",
+      description:
+        scope === "everyone"
+          ? "This message will be permanently removed for both participants."
+          : "This message will be hidden only for you across your devices.",
+      confirmLabel: scope === "everyone" ? "Delete for everyone" : "Delete for me",
+      onConfirm: async () => {
+        await requestJson(`/api/messages/${message.id}?scope=${scope}`, { method: "DELETE" });
+        setMessages((items) => items.filter((item) => item.id !== message.id));
+        void refreshConversations();
+        showToast(scope === "everyone" ? "Deleted for everyone." : "Deleted for you.");
+      },
+    });
   }
 
   function handleComposerKey(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -1772,7 +1763,9 @@ export function ChatShell({ user: initialUser }: Props) {
         {sidebarTab === "media" ? (
           <div className="conversation-list">
             <MediaGridPanel
+              key={mediaInitialView}
               refreshKey={mediaRefreshKey}
+              initialView={mediaInitialView}
               onOpenMedia={(item) => setViewingMedia(item)}
               onNotify={showToast}
             />
@@ -2215,7 +2208,7 @@ export function ChatShell({ user: initialUser }: Props) {
                       onSendToChat={(file, viewLimit) => sendRecordedMedia(file, viewLimit)}
                     />
                   )
-                    : modal === "profile" ? <form className="profile-form" onSubmit={(event) => void saveProfile(event)}><div className="profile-preview"><Avatar name={handleLabel(user)} image={user.image} /><span><strong>{handleLabel(user)}</strong><small>{user.username ? `/u/${user.username}` : "Choose a username so people can find you"}</small></span></div><label htmlFor="profile-name">Display name</label><input id="profile-name" minLength={2} maxLength={60} required value={profileName} onChange={(event) => setProfileName(event.target.value)} /><label htmlFor="profile-username">Username</label><input id="profile-username" minLength={3} maxLength={24} required pattern="^@?[a-zA-Z0-9_]{3,24}$" title="3–24 characters: letters, numbers, or underscores" placeholder="your_username" value={profileUsername} onChange={(event) => setProfileUsername(event.target.value)} /><label htmlFor="profile-bio">A little about you</label><textarea id="profile-bio" maxLength={240} value={profileBio} onChange={(event) => setProfileBio(event.target.value)} placeholder="What are you into lately?" /><div className="profile-options"><span><span className="theme-option-icon"><Share2 size={15} /></span><span><strong>Invite &amp; share profile</strong><small>{user.username ? `/u/${user.username}` : "Generate invite link"}</small></span></span><button type="button" className="text-button" onClick={() => { setError(""); setModal("invite"); }}><Share2 size={13} /> Invite</button></div><div className="profile-options"><span><span className="theme-option-icon">◐</span><span><strong>Appearance</strong><small>{themeMode === "system" ? `Auto (${dark ? "Dark" : "Light"})` : themeMode === "dark" ? "Dark mode" : "Light mode"}</small></span></span><div className="theme-segmented" role="radiogroup" aria-label="Appearance theme">{(["system", "light", "dark"] as const).map((mode) => (<button key={mode} type="button" role="radio" aria-checked={themeMode === mode} className={`theme-seg-btn${themeMode === mode ? " theme-seg-active" : ""}`} onClick={() => changeThemeMode(mode)}>{mode === "system" ? "Auto" : mode === "light" ? "Light" : "Dark"}</button>))}</div></div><div className="profile-options"><span><span className="theme-option-icon"><BellRing size={15} /></span><span><strong>Push notifications</strong><small>{notificationPermission === "granted" ? "Enabled" : notificationPermission === "denied" ? "Blocked in browser" : "Off"}</small></span></span><button type="button" className="text-button" onClick={() => { if (notificationPermission === "granted") { showPushNotification(undefined, "vibechat-test"); showToast("Test notification sent."); } else { void enablePushNotifications(); } }}>{notificationPermission === "granted" ? "Test" : "Enable"}</button></div>{!isInstalled ? <div className="profile-options"><span><span className="theme-option-icon"><Smartphone size={15} /></span><span><strong>Install on mobile</strong><small>Create home screen shortcut</small></span></span><button type="button" className="text-button" onClick={() => void triggerInstallApp()}><Download size={13} /> Install</button></div> : null}<div className="profile-options"><span><span className="theme-option-icon"><Clock size={15} /></span><span><strong>App PIN lock</strong><small>{appLockEnabled ? "On launch (enabled)" : "Off"}</small></span></span><div className="applock-inline-controls"><input type="password" inputMode="numeric" maxLength={8} placeholder="4–8 digits" value={appLockPin} onChange={(event) => setAppLockPin(event.target.value.replace(/\D/g, "").slice(0, 8))} className="applock-mini-input" /><button type="button" className="text-button" disabled={appLockBusy || appLockPin.length < 4} onClick={() => { setAppLockBusy(true); void requestJson("/api/app-lock", { method: "POST", body: JSON.stringify({ action: "set", pin: appLockPin }) }).then(() => { setAppLockEnabled(true); setAppLockPin(""); showToast("PIN lock enabled on every launch."); }).catch((c: unknown) => setError(c instanceof Error ? c.message : "Could not save PIN.")).finally(() => setAppLockBusy(false)); }}>Save PIN</button>{appLockEnabled ? <button type="button" className="text-button" disabled={appLockBusy} onClick={() => { setAppLockBusy(true); void requestJson("/api/app-lock", { method: "DELETE" }).then(() => { setAppLockEnabled(false); showToast("PIN lock removed."); }).catch(() => undefined).finally(() => setAppLockBusy(false)); }}>Off</button> : null}</div></div><button className="submit-button" disabled={profileBusy}>{profileBusy ? <LoaderCircle className="spin" size={17} /> : "Save changes"}<ArrowRight size={17} /></button><div className="danger-zone-row"><button type="button" className="admin-danger-btn" onClick={() => { setError(""); setModal("delete-account"); }}><Trash2 size={13} /> Request account deletion</button></div></form>
+                    : modal === "profile" ? <form className="profile-form" onSubmit={(event) => void saveProfile(event)}><div className="profile-preview"><Avatar name={handleLabel(user)} image={user.image} /><span><strong>{handleLabel(user)}</strong><small>{user.username ? `/u/${user.username}` : "Choose a username so people can find you"}</small></span></div><label htmlFor="profile-name">Display name</label><input id="profile-name" minLength={2} maxLength={60} required value={profileName} onChange={(event) => setProfileName(event.target.value)} /><label htmlFor="profile-username">Username</label><input id="profile-username" minLength={3} maxLength={24} required pattern="^@?[a-zA-Z0-9_]{3,24}$" title="3–24 characters: letters, numbers, or underscores" placeholder="your_username" value={profileUsername} onChange={(event) => setProfileUsername(event.target.value)} /><label htmlFor="profile-bio">A little about you</label><textarea id="profile-bio" maxLength={240} value={profileBio} onChange={(event) => setProfileBio(event.target.value)} placeholder="What are you into lately?" /><div className="profile-options"><span><span className="theme-option-icon"><Bookmark size={15} /></span><span><strong>Bookmarked media</strong><small>View hidden &amp; saved items</small></span></span><button type="button" className="text-button" onClick={() => { setMediaInitialView("bookmarked"); setSidebarTab("media"); setMobileChat(false); setModal(null); }}><Bookmark size={13} /> Open</button></div><div className="profile-options"><span><span className="theme-option-icon"><Share2 size={15} /></span><span><strong>Invite &amp; share profile</strong><small>{user.username ? `/u/${user.username}` : "Generate invite link"}</small></span></span><button type="button" className="text-button" onClick={() => { setError(""); setModal("invite"); }}><Share2 size={13} /> Invite</button></div><div className="profile-options"><span><span className="theme-option-icon">◐</span><span><strong>Appearance</strong><small>{themeMode === "system" ? `Auto (${dark ? "Dark" : "Light"})` : themeMode === "dark" ? "Dark mode" : "Light mode"}</small></span></span><div className="theme-segmented" role="radiogroup" aria-label="Appearance theme">{(["system", "light", "dark"] as const).map((mode) => (<button key={mode} type="button" role="radio" aria-checked={themeMode === mode} className={`theme-seg-btn${themeMode === mode ? " theme-seg-active" : ""}`} onClick={() => changeThemeMode(mode)}>{mode === "system" ? "Auto" : mode === "light" ? "Light" : "Dark"}</button>))}</div></div><div className="profile-options"><span><span className="theme-option-icon"><BellRing size={15} /></span><span><strong>Push notifications</strong><small>{notificationPermission === "granted" ? "Enabled" : notificationPermission === "denied" ? "Blocked in browser" : "Off"}</small></span></span><button type="button" className="text-button" onClick={() => { if (notificationPermission === "granted") { showPushNotification(undefined, "vibechat-test"); showToast("Test notification sent."); } else { void enablePushNotifications(); } }}>{notificationPermission === "granted" ? "Test" : "Enable"}</button></div>{!isInstalled ? <div className="profile-options"><span><span className="theme-option-icon"><Smartphone size={15} /></span><span><strong>Install on mobile</strong><small>Create home screen shortcut</small></span></span><button type="button" className="text-button" onClick={() => void triggerInstallApp()}><Download size={13} /> Install</button></div> : null}<div className="profile-options"><span><span className="theme-option-icon"><Clock size={15} /></span><span><strong>App PIN lock</strong><small>{appLockEnabled ? "On launch (enabled)" : "Off"}</small></span></span><div className="applock-inline-controls"><input type="password" inputMode="numeric" maxLength={8} placeholder="4–8 digits" value={appLockPin} onChange={(event) => setAppLockPin(event.target.value.replace(/\D/g, "").slice(0, 8))} className="applock-mini-input" /><button type="button" className="text-button" disabled={appLockBusy || appLockPin.length < 4} onClick={() => { setAppLockBusy(true); void requestJson("/api/app-lock", { method: "POST", body: JSON.stringify({ action: "set", pin: appLockPin }) }).then(() => { setAppLockEnabled(true); setAppLockPin(""); showToast("PIN lock enabled on every launch."); }).catch((c: unknown) => setError(c instanceof Error ? c.message : "Could not save PIN.")).finally(() => setAppLockBusy(false)); }}>Save PIN</button>{appLockEnabled ? <button type="button" className="text-button" disabled={appLockBusy} onClick={() => { setAppLockBusy(true); void requestJson("/api/app-lock", { method: "DELETE" }).then(() => { setAppLockEnabled(false); showToast("PIN lock removed."); }).catch(() => undefined).finally(() => setAppLockBusy(false)); }}>Off</button> : null}</div></div><button className="submit-button" disabled={profileBusy}>{profileBusy ? <LoaderCircle className="spin" size={17} /> : "Save changes"}<ArrowRight size={17} /></button><div className="danger-zone-row"><button type="button" className="admin-danger-btn" onClick={() => { setError(""); setModal("delete-account"); }}><Trash2 size={13} /> Request account deletion</button></div></form>
                       : modal === "shared-profile" ? (
                         <div className="shared-profile-card">
                           {sharedProfileLoading ? (
@@ -2411,6 +2404,10 @@ export function ChatShell({ user: initialUser }: Props) {
             );
             setMediaRefreshKey((n) => n + 1);
           }}
+          onBookmarked={(_, bookmarked) => {
+            setMediaRefreshKey((n) => n + 1);
+            showToast(bookmarked ? "Bookmarked and hidden from Media." : "Moved back to Media.");
+          }}
         />
       ) : null}
       {callState ? (
@@ -2429,6 +2426,28 @@ export function ChatShell({ user: initialUser }: Props) {
         />
       ) : null}
       {toast ? <div className="toast-message"><CheckCircle2Icon />{toast}</div> : null}
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title ?? ""}
+        description={confirmState?.description ?? ""}
+        confirmLabel={confirmState?.confirmLabel ?? "Confirm"}
+        danger
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmState(null);
+        }}
+        onConfirm={() => {
+          if (!confirmState || confirmBusy) return;
+          setConfirmBusy(true);
+          void confirmState
+            .onConfirm()
+            .then(() => setConfirmState(null))
+            .catch((cause: unknown) =>
+              setError(cause instanceof Error ? cause.message : "Action failed. Please try again."),
+            )
+            .finally(() => setConfirmBusy(false));
+        }}
+      />
       <RealtimeBridge conversationId={activeApproved ? activeId : null} userId={user.id} onEvent={handleRealtimeEvent} onOnlineChange={setOnline} onNotification={handleNotification} onRequestChange={handleRequestChange} onCallSignal={handleCallSignal} onMessageHidden={handleMessageHidden} onAnalyticsUpdated={handleAnalyticsUpdated} />
     </main >
   );

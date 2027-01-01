@@ -1,11 +1,24 @@
 "use client";
 
-import { Camera, LoaderCircle, RotateCcw, Save, Send, Square, Video, X } from "lucide-react";
+import { Camera, LoaderCircle, RotateCcw, Send, Square, Video, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { compressImage } from "@/lib/media/compress-image";
 import { buildVideoRecorderOptions, MAX_RECORDING_SECONDS } from "@/lib/media/record-video";
+import {
+  getFilterById,
+  MEN_FILTERS,
+  NORMAL_FILTER,
+  WOMEN_FILTERS,
+  type FilterConfig,
+} from "@/lib/camera/filters/catalog";
+import { CameraFilterEngine } from "@/lib/camera/filters/engine";
+import {
+  FaceTracker,
+  WATCHDOG_DURATION_MS,
+  WATCHDOG_FRAME_TIME_MS,
+  type FaceDetectionResult,
+} from "@/lib/camera/face/tracker";
 
-type FilterName = "normal" | "beauty" | "glow";
 export type ViewLimitOption = null | 1 | 2 | 3;
 
 type Props = {
@@ -16,45 +29,6 @@ type Props = {
   onSendToChat: (file: File, viewLimit: ViewLimitOption) => Promise<void>;
 };
 
-const FILTERS: { id: FilterName; label: string }[] = [
-  { id: "normal", label: "Normal" },
-  { id: "beauty", label: "Beauty" },
-  { id: "glow", label: "Glow" },
-];
-
-function drawFilteredFrame(
-  ctx: CanvasRenderingContext2D,
-  video: HTMLVideoElement,
-  width: number,
-  height: number,
-  filter: FilterName,
-) {
-  ctx.save();
-  ctx.globalCompositeOperation = "source-over";
-  ctx.globalAlpha = 1;
-  ctx.filter = "none";
-
-  // Keep unmirrored so sender preview and receiver view match identically
-  if (filter === "normal") {
-    ctx.drawImage(video, 0, 0, width, height);
-  } else if (filter === "beauty") {
-    // Original + soft blurred lift + slight brightness
-    ctx.filter = "brightness(1.06)";
-    ctx.drawImage(video, 0, 0, width, height);
-    ctx.globalAlpha = 0.36;
-    ctx.filter = "blur(4px) brightness(1.08)";
-    ctx.drawImage(video, 0, 0, width, height);
-  } else {
-    // Glow: base frame + blurred copy blended with screen for highlight bloom
-    ctx.drawImage(video, 0, 0, width, height);
-    ctx.globalCompositeOperation = "screen";
-    ctx.globalAlpha = 0.38;
-    ctx.filter = "blur(10px) brightness(1.12)";
-    ctx.drawImage(video, 0, 0, width, height);
-  }
-  ctx.restore();
-}
-
 export function CameraFilterModal({
   busy = false,
   canSendToChat,
@@ -62,35 +36,51 @@ export function CameraFilterModal({
   onSaveToMedia,
   onSendToChat,
 }: Props) {
-  const [filter, setFilter] = useState<FilterName>("normal");
+  const [selectedId, setSelectedId] = useState<string>(NORMAL_FILTER.id);
+  const [intensity, setIntensity] = useState<number>(NORMAL_FILTER.defaultIntensity);
   const [captureMode, setCaptureMode] = useState<"photo" | "video">("photo");
   const [viewLimit, setViewLimit] = useState<ViewLimitOption>(null);
   const [recording, setRecording] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [ready, setReady] = useState(false);
+  const [hasWebGL2, setHasWebGL2] = useState(true);
+  const [faceModelFailed, setFaceModelFailed] = useState(false);
+  const [faceDetected, setFaceDetected] = useState(false);
   const [capturedFile, setCapturedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
 
+  const activeFilter: FilterConfig = getFilterById(selectedId);
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const thumbRefs = useRef<Record<FilterName, HTMLCanvasElement | null>>({
-    normal: null,
-    beauty: null,
-    glow: null,
-  });
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const rafRef = useRef<number | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const filterRef = useRef<FilterName>("normal");
   const previewUrlRef = useRef("");
+  const engineRef = useRef<CameraFilterEngine | null>(null);
+  const trackerRef = useRef<FaceTracker | null>(null);
+  const filterRef = useRef<FilterConfig>(NORMAL_FILTER);
+  const intensityRef = useRef<number>(NORMAL_FILTER.defaultIntensity);
+  const faceDisabledRef = useRef(false);
+  const slowStartRef = useRef<number | null>(null);
+  const detectSkipRef = useRef(0);
 
   useEffect(() => {
+    filterRef.current = activeFilter;
+    intensityRef.current = intensity;
+  }, [activeFilter, intensity]);
+
+  const selectFilter = useCallback((filter: FilterConfig) => {
+    setSelectedId(filter.id);
+    setIntensity(filter.defaultIntensity);
     filterRef.current = filter;
-  }, [filter]);
+    intensityRef.current = filter.defaultIntensity;
+  }, []);
 
   const stopCamera = useCallback(() => {
     if (rafRef.current !== null) {
@@ -105,23 +95,31 @@ export function CameraFilterModal({
       for (const track of streamRef.current.getTracks()) track.stop();
       streamRef.current = null;
     }
+    engineRef.current?.dispose();
+    engineRef.current = null;
+    trackerRef.current?.dispose();
+    trackerRef.current = null;
   }, []);
 
   useEffect(() => {
     let cancelled = false;
+    const engine = new CameraFilterEngine();
+    engineRef.current = engine;
+    const tracker = new FaceTracker();
+    trackerRef.current = tracker;
+    let lastFace: FaceDetectionResult | null = null;
 
     async function init() {
+      if (cancelled) return;
+      setHasWebGL2(engine.usingWebGL2);
+
       if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
         setError("Camera requires HTTPS or localhost.");
         return;
       }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            width: { ideal: 720 },
-            height: { ideal: 1280 },
-            facingMode: "user",
-          },
+          video: { width: { ideal: 720 }, height: { ideal: 1280 }, facingMode: "user" },
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
         if (cancelled) {
@@ -133,39 +131,84 @@ export function CameraFilterModal({
         if (!video) return;
         video.srcObject = stream;
         await video.play();
+        if (cancelled) return;
         setReady(true);
 
-        let frameCount = 0;
-        const render = () => {
-          const canvas = canvasRef.current;
-          if (!canvas || !video.videoWidth || !video.videoHeight) {
-            rafRef.current = requestAnimationFrame(render);
-            return;
-          }
-          if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-          }
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            drawFilteredFrame(ctx, video, canvas.width, canvas.height, filterRef.current);
-          }
+        // Initialize self-hosted MediaPipe model lazily without blocking Tier 1 preview.
+        if (engine.usingWebGL2) {
+          void tracker.init().then((ok) => {
+            if (!cancelled && !ok) {
+              setFaceModelFailed(true);
+              faceDisabledRef.current = true;
+            }
+          });
+        }
 
-          // Update filter thumbnails every 4th frame to stay lightweight
-          if (frameCount % 4 === 0) {
-            for (const f of FILTERS) {
-              const tCanvas = thumbRefs.current[f.id];
-              if (!tCanvas) continue;
-              const tCtx = tCanvas.getContext("2d");
-              if (tCtx) {
-                drawFilteredFrame(tCtx, video, tCanvas.width, tCanvas.height, f.id);
+        const startTime = performance.now();
+        const renderLoop = (now: number) => {
+          if (cancelled) return;
+          const frameStart = performance.now();
+          const canvas = canvasRef.current;
+          const currentFilter = filterRef.current;
+
+          if (canvas && video.videoWidth && video.videoHeight) {
+            const needsFace = currentFilter.tier === 2 || Boolean(currentFilter.hybridFaceMask);
+            if (needsFace && tracker.ready && !faceDisabledRef.current) {
+              detectSkipRef.current = (detectSkipRef.current + 1) % 2;
+              if (detectSkipRef.current === 0) {
+                lastFace = tracker.detect(video, now);
+                setFaceDetected(Boolean(lastFace));
+              }
+            } else if (!needsFace) {
+              lastFace = null;
+            }
+
+            engine.render(
+              canvas,
+              video,
+              currentFilter,
+              intensityRef.current,
+              needsFace && !faceDisabledRef.current ? lastFace : null,
+              (now - startTime) / 1000,
+            );
+
+            // Performance watchdog: disable face tracking if frame time > 50 ms for 3 seconds.
+            const frameMs = performance.now() - frameStart;
+            if (needsFace && !faceDisabledRef.current) {
+              if (frameMs > WATCHDOG_FRAME_TIME_MS) {
+                if (slowStartRef.current === null) slowStartRef.current = now;
+                else if (now - slowStartRef.current >= WATCHDOG_DURATION_MS) {
+                  faceDisabledRef.current = true;
+                  setFaceModelFailed(true);
+                  setNotice("Face tracking disabled to keep preview smooth. Color filters remain active.");
+                }
+              } else {
+                slowStartRef.current = null;
               }
             }
           }
-          frameCount++;
-          rafRef.current = requestAnimationFrame(render);
         };
-        rafRef.current = requestAnimationFrame(render);
+
+        const rVfc = (video as HTMLVideoElement & {
+          requestVideoFrameCallback?: (cb: (now: number) => void) => number;
+        }).requestVideoFrameCallback;
+        if (typeof rVfc === "function") {
+          const schedule = () => {
+            if (cancelled) return;
+            rVfc.call(video, (now) => {
+              renderLoop(now);
+              schedule();
+            });
+          };
+          schedule();
+        } else {
+          const rafSchedule = (now: number) => {
+            if (cancelled) return;
+            renderLoop(now);
+            rafRef.current = requestAnimationFrame(rafSchedule);
+          };
+          rafRef.current = requestAnimationFrame(rafSchedule);
+        }
       } catch {
         setError("Camera or microphone permission was denied.");
       }
@@ -174,6 +217,8 @@ export function CameraFilterModal({
     void init();
     return () => {
       cancelled = true;
+      // Reset filter selection on close (never persisted to storage)
+      filterRef.current = NORMAL_FILTER;
       if (recorderRef.current?.state === "recording") {
         recorderRef.current.onstop = null;
         recorderRef.current.stop();
@@ -209,6 +254,9 @@ export function CameraFilterModal({
         previewUrlRef.current = url;
         setPreviewUrl(url);
         setCapturedFile(compressed);
+        if (!canSendToChat) {
+          void onSaveToMedia(compressed, viewLimit).catch(() => undefined);
+        }
       },
       "image/webp",
       0.85,
@@ -251,6 +299,9 @@ export function CameraFilterModal({
       previewUrlRef.current = url;
       setPreviewUrl(url);
       setCapturedFile(file);
+      if (!canSendToChat) {
+        void onSaveToMedia(file, viewLimit).catch(() => undefined);
+      }
     };
 
     recorderRef.current = recorder;
@@ -274,13 +325,12 @@ export function CameraFilterModal({
     }
   }
 
-  async function runAction(kind: "save" | "send") {
+  async function runSend() {
     if (!capturedFile || actionBusy || busy) return;
     setActionBusy(true);
     setError("");
     try {
-      if (kind === "save") await onSaveToMedia(capturedFile, viewLimit);
-      else await onSendToChat(capturedFile, viewLimit);
+      await onSendToChat(capturedFile, viewLimit);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Upload failed.");
     } finally {
@@ -289,10 +339,15 @@ export function CameraFilterModal({
   }
 
   const isDisabled = actionBusy || busy;
+  const visibleWomen = hasWebGL2 ? WOMEN_FILTERS : WOMEN_FILTERS.filter((f) => f.tier === 1);
+  const visibleMen = hasWebGL2 ? MEN_FILTERS : MEN_FILTERS.filter((f) => f.tier === 1);
+  const showFaceHint =
+    !capturedFile && activeFilter.tier === 2 && !faceModelFailed && !faceDetected && ready;
 
   return (
     <div className="camera-filter-panel">
       {error ? <div className="inline-error">{error}</div> : null}
+      {notice ? <div className="camera-notice">{notice}</div> : null}
 
       <div className="camera-stage">
         <video ref={videoRef} muted playsInline autoPlay style={{ display: "none" }} />
@@ -314,31 +369,94 @@ export function CameraFilterModal({
             <i /> REC {String(Math.floor(elapsed / 60)).padStart(2, "0")}:{String(elapsed % 60).padStart(2, "0")}
           </span>
         ) : null}
+        {showFaceHint ? <span className="camera-face-hint">Move your face into frame</span> : null}
+        {!capturedFile && activeFilter.tier === 2 && faceModelFailed ? (
+          <span className="camera-face-hint">Filters unavailable on this device</span>
+        ) : null}
       </div>
 
       {!capturedFile ? (
         <>
-          <div className="filter-thumbs" role="radiogroup" aria-label="Camera filter">
-            {FILTERS.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                role="radio"
-                aria-checked={filter === f.id}
-                className={`filter-thumb${filter === f.id ? " is-active" : ""}`}
-                onClick={() => setFilter(f.id)}
-              >
-                <canvas
-                  width={48}
-                  height={64}
-                  ref={(el) => {
-                    thumbRefs.current[f.id] = el;
-                  }}
-                />
-                <span>{f.label}</span>
-              </button>
-            ))}
+          <div className="filter-strip-scroll" role="radiogroup" aria-label="Camera filters">
+            <div className="filter-group">
+              <span className="filter-group-label">&nbsp;</span>
+              <div className="filter-group-row">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selectedId === NORMAL_FILTER.id}
+                  className={`filter-chip${selectedId === NORMAL_FILTER.id ? " is-active" : ""}`}
+                  onClick={() => selectFilter(NORMAL_FILTER)}
+                >
+                  <span className="filter-swatch" style={{ background: NORMAL_FILTER.swatch }} />
+                  <span>Normal</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="filter-group">
+              <span className="filter-group-label">For Women</span>
+              <div className="filter-group-row">
+                {visibleWomen.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedId === f.id}
+                    className={`filter-chip${selectedId === f.id ? " is-active" : ""}`}
+                    onClick={() => selectFilter(f)}
+                  >
+                    <span className="filter-swatch" style={{ background: f.swatch }}>
+                      {f.tier === 2 ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={f.thumbnail} alt="" className="filter-swatch-img" />
+                      ) : null}
+                    </span>
+                    <span>{f.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="filter-group">
+              <span className="filter-group-label">For Men</span>
+              <div className="filter-group-row">
+                {visibleMen.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedId === f.id}
+                    className={`filter-chip${selectedId === f.id ? " is-active" : ""}`}
+                    onClick={() => selectFilter(f)}
+                  >
+                    <span className="filter-swatch" style={{ background: f.swatch }}>
+                      {f.tier === 2 ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={f.thumbnail} alt="" className="filter-swatch-img" />
+                      ) : null}
+                    </span>
+                    <span>{f.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
+
+          {activeFilter.hasIntensitySlider ? (
+            <label className="filter-intensity-row">
+              <span>Intensity</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={intensity}
+                onChange={(event) => setIntensity(Number(event.target.value))}
+                aria-label="Filter intensity"
+              />
+              <small>{intensity}%</small>
+            </label>
+          ) : null}
 
           <div className="camera-mode-row">
             <button
@@ -375,7 +493,7 @@ export function CameraFilterModal({
         </div>
       )}
 
-      <div className="recorder-actions">
+      <div className="recorder-actions camera-actions">
         {!capturedFile ? (
           captureMode === "photo" ? (
             <button type="button" className="recorder-btn recorder-btn-primary" disabled={!ready} onClick={() => void takePhoto()}>
@@ -395,12 +513,9 @@ export function CameraFilterModal({
             <button type="button" className="recorder-btn recorder-btn-secondary" disabled={isDisabled} onClick={resetCapture}>
               <RotateCcw size={15} /> Retake
             </button>
-            <button type="button" className="recorder-btn recorder-btn-secondary" disabled={isDisabled} onClick={() => void runAction("save")}>
-              {isDisabled ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />} Save to Media
-            </button>
             {canSendToChat ? (
-              <button type="button" className="recorder-btn recorder-btn-primary" disabled={isDisabled} onClick={() => void runAction("send")}>
-                {isDisabled ? <LoaderCircle size={15} className="spin" /> : <Send size={15} />} Send to chat
+              <button type="button" className="recorder-btn recorder-btn-primary" disabled={isDisabled} onClick={() => void runSend()}>
+                {isDisabled ? <LoaderCircle size={15} className="spin" /> : <Send size={15} />} Send
               </button>
             ) : null}
           </>

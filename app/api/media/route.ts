@@ -22,13 +22,19 @@ const createSchema = z.object({
   conversationId: z.string().cuid().nullable().optional(),
 });
 
-export async function GET() {
+export async function GET(request: Request) {
   const session = await auth();
   if (!session?.user?.id) return errorResponse("Sign in required.", 401);
 
+  const url = new URL(request.url);
+  const onlyBookmarked = url.searchParams.get("bookmarked") === "1";
+
   const items = await prisma.mediaItem.findMany({
-    where: { ownerId: session.user.id },
-    orderBy: { createdAt: "desc" },
+    where: {
+      ownerId: session.user.id,
+      bookmarkedAt: onlyBookmarked ? { not: null } : null,
+    },
+    orderBy: onlyBookmarked ? { bookmarkedAt: "desc" } : { createdAt: "desc" },
     take: 200,
     select: {
       id: true,
@@ -47,6 +53,7 @@ export async function GET() {
       viewLimit: true,
       viewsUsed: true,
       status: true,
+      bookmarkedAt: true,
     },
   });
 

@@ -1,11 +1,45 @@
 import { after } from "next/server";
+import { z } from "zod";
 import { auth } from "@/lib/auth";
 import { errorResponse } from "@/lib/http";
 import { deleteS3ObjectWithRetry } from "@/lib/media/constants";
 import { prisma } from "@/lib/prisma";
 import { conversationChannel, getPusher } from "@/lib/realtime";
 
+const patchSchema = z.object({
+  bookmarked: z.boolean(),
+});
+
 type RouteContext = { params: Promise<{ mediaId: string }> };
+
+export async function PATCH(request: Request, { params }: RouteContext) {
+  const session = await auth();
+  if (!session?.user?.id) return errorResponse("Sign in required.", 401);
+  const { mediaId } = await params;
+
+  const parsed = patchSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return errorResponse("Invalid bookmark request.", 400);
+
+  const target = await prisma.mediaItem.findUnique({
+    where: { id: mediaId },
+    select: { id: true, ownerId: true },
+  });
+  if (!target || target.ownerId !== session.user.id) {
+    return errorResponse("Media item not found.", 404);
+  }
+
+  const updated = await prisma.mediaItem.update({
+    where: { id: mediaId },
+    data: { bookmarkedAt: parsed.data.bookmarked ? new Date() : null },
+    select: { id: true, bookmarkedAt: true },
+  });
+
+  return Response.json({
+    id: updated.id,
+    bookmarked: Boolean(updated.bookmarkedAt),
+    bookmarkedAt: updated.bookmarkedAt,
+  });
+}
 
 export async function DELETE(_request: Request, { params }: RouteContext) {
   const session = await auth();

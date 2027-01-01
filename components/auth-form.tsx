@@ -1,20 +1,13 @@
 "use client";
 
-import { FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { signIn } from "next-auth/react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
-  ArrowRight,
-  AtSign,
   CheckCircle2,
-  LoaderCircle,
-  LockKeyhole,
-  Mail,
   MessageCircle,
   Sparkles,
-  UserRound,
 } from "lucide-react";
 
 type AuthMode = "login" | "register" | "forgot" | "reset" | "verify";
@@ -64,11 +57,6 @@ async function postJson(url: string, data: Record<string, string>) {
 }
 
 export function AuthForm({ mode }: { mode: AuthMode }) {
-  const router = useRouter();
-  const [name, setName] = useState("");
-  const [username, setUsername] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -104,42 +92,6 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
         );
     }
   }, [emailParam, mode, token]);
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setBusy(true);
-    setError("");
-    setStatus("");
-    try {
-      if (mode === "login") {
-        const result = await signIn("credentials", {
-          email,
-          password,
-          redirect: false,
-          redirectTo: safeNext,
-        });
-        if (result?.error) throw new Error("Sign-in failed. Check your details and verify your email.");
-        router.replace(safeNext);
-        return;
-      }
-
-      const endpoints: Record<Exclude<AuthMode, "login">, string> = {
-        register: "/api/auth/register",
-        forgot: "/api/auth/forgot-password",
-        reset: "/api/auth/reset-password",
-        verify: "/api/auth/resend-verification",
-      };
-      const fields: Record<string, string> = { email: email || emailParam };
-      if (mode === "register") Object.assign(fields, { name, username, password });
-      if (mode === "reset") Object.assign(fields, { token, password });
-      const result = await postJson(endpoints[mode], fields);
-      setStatus(result.message ?? "Done.");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Something went wrong. Please try again.");
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function googleSignIn() {
     setBusy(true);

@@ -1,4 +1,4 @@
-const CACHE_NAME = "vibechat-static-v2";
+const CACHE_NAME = "vibechat-static-v3";
 const PROTECTED_PREFIXES = ["/api", "/chat", "/admin", "/media"];
 const STATIC_FILES = new Set([
   "/icon-192.png",
@@ -48,6 +48,22 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (isProtectedPath(url.pathname)) return;
   if (!isCacheableStaticAsset(url.pathname)) return;
+
+  // Use network-first for /_next/static/ so updated dev HMR or live deploys never serve stale chunks.
+  if (url.pathname.startsWith("/_next/static/")) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok && !response.headers.has("set-cookie") && !response.headers.has("authorization")) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => undefined);
+          }
+          return response;
+        })
+        .catch(() => caches.match(request)),
+    );
+    return;
+  }
 
   event.respondWith(
     caches.match(request).then(

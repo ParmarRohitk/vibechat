@@ -318,6 +318,7 @@ model MediaItem {
   viewLimit      Int?
   viewsUsed      Int           @default(0)
   status         MediaStatus   @default(ACTIVE)
+  bookmarkedAt   DateTime?
   owner          User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   conversation   Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
   message        Message?      @relation(fields: [messageId], references: [id], onDelete: SetNull)

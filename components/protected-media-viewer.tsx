@@ -1,6 +1,6 @@
 "use client";
 
-import { EyeOff, LoaderCircle, X } from "lucide-react";
+import { Bookmark, EyeOff, LoaderCircle, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 export type ProtectedMediaMeta = {
@@ -10,6 +10,7 @@ export type ProtectedMediaMeta = {
   viewLimit: number | null;
   viewsUsed: number;
   status: "ACTIVE" | "EXPIRED";
+  bookmarkedAt?: string | null;
 };
 
 type Props = {
@@ -17,18 +18,51 @@ type Props = {
   viewerUsername: string;
   onClose: () => void;
   onExpired?: (mediaId: string) => void;
+  onBookmarked?: (mediaId: string, bookmarked: boolean) => void;
 };
+
+function formatHeaderDateTime(date: Date) {
+  const day = date.getDate();
+  const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  const month = months[date.getMonth()];
+  const year = date.getFullYear();
+  const hours24 = date.getHours();
+  const period = hours24 >= 12 ? "PM" : "AM";
+  const hours12 = String(hours24 % 12 || 12).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return `${day} ${month} ${year} ${hours12}:${minutes}${period}`;
+}
 
 /**
  * Displays protected media streamed exclusively from GET /api/media/[mediaId]/stream.
- * Includes anti-capture deterrents: no download links, disabled context menu/drag/selection,
- * visibility/focus blur shield, and viewer username + timestamp watermark.
+ * Shows metadata + viewer username + timestamp cleanly in the top-left header (nothing overlaid on the media).
  */
-export function ProtectedMediaViewer({ media, viewerUsername, onClose, onExpired }: Props) {
+export function ProtectedMediaViewer({ media, viewerUsername, onClose, onExpired, onBookmarked }: Props) {
   const [obscured, setObscured] = useState(false);
   const [expired, setExpired] = useState(media.status === "EXPIRED");
   const [loading, setLoading] = useState(media.status !== "EXPIRED");
-  const [timestamp, setTimestamp] = useState(() => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+  const [timestamp, setTimestamp] = useState(() => formatHeaderDateTime(new Date()));
+  const [isBookmarked, setIsBookmarked] = useState(Boolean(media.bookmarkedAt));
+  const [bookmarkBusy, setBookmarkBusy] = useState(false);
+
+  async function toggleBookmark() {
+    if (bookmarkBusy) return;
+    const next = !isBookmarked;
+    setBookmarkBusy(true);
+    try {
+      const res = await fetch(`/api/media/${media.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bookmarked: next }),
+      });
+      if (!res.ok) return;
+      setIsBookmarked(next);
+      onBookmarked?.(media.id, next);
+      if (next) onClose();
+    } finally {
+      setBookmarkBusy(false);
+    }
+  }
 
   const streamUrl = `/api/media/${media.id}/stream`;
 
@@ -44,7 +78,7 @@ export function ProtectedMediaViewer({ media, viewerUsername, onClose, onExpired
     window.addEventListener("focus", onFocus);
 
     const tick = setInterval(() => {
-      setTimestamp(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+      setTimestamp(formatHeaderDateTime(new Date()));
     }, 30_000);
 
     return () => {
@@ -55,7 +89,9 @@ export function ProtectedMediaViewer({ media, viewerUsername, onClose, onExpired
     };
   }, []);
 
-  const watermarkText = `${viewerUsername.startsWith("@") ? viewerUsername : `@${viewerUsername}`} · ${timestamp}`;
+  const safeHandle = viewerUsername.startsWith("@") ? viewerUsername : `@${viewerUsername}`;
+  const viewText =
+    media.viewLimit !== null ? `${media.viewsUsed}/${media.viewLimit} views` : "Unlimited";
 
   const preventCapture = (event: React.SyntheticEvent) => {
     event.preventDefault();
@@ -76,13 +112,24 @@ export function ProtectedMediaViewer({ media, viewerUsername, onClose, onExpired
         onDragStart={preventCapture}
       >
         <div className="protected-viewer-header">
-          <span>
-            {media.kind}
-            {media.viewLimit !== null ? ` · ${media.viewsUsed}/${media.viewLimit} views` : " · Unlimited"}
+          <span className="protected-viewer-meta">
+            <strong>{media.kind}</strong> {viewText} &nbsp;{safeHandle}&nbsp; {timestamp}
           </span>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Close media viewer">
-            <X size={19} />
-          </button>
+          <div className="protected-viewer-actions">
+            <button
+              type="button"
+              className={`icon-button${isBookmarked ? " bookmark-active" : ""}`}
+              disabled={bookmarkBusy}
+              onClick={() => void toggleBookmark()}
+              aria-label={isBookmarked ? "Remove bookmark" : "Bookmark and hide"}
+              title={isBookmarked ? "Remove bookmark" : "Bookmark & hide"}
+            >
+              <Bookmark size={17} fill={isBookmarked ? "currentColor" : "none"} />
+            </button>
+            <button type="button" className="icon-button" onClick={onClose} aria-label="Close media viewer">
+              <X size={19} />
+            </button>
+          </div>
         </div>
 
         <div className={`protected-viewer-stage${obscured ? " is-obscured" : ""}`}>
@@ -148,12 +195,6 @@ export function ProtectedMediaViewer({ media, viewerUsername, onClose, onExpired
                   }}
                 />
               )}
-
-              <div className="protected-watermark" aria-hidden="true">
-                {Array.from({ length: 6 }).map((_, idx) => (
-                  <span key={idx}>{watermarkText}</span>
-                ))}
-              </div>
             </>
           )}
         </div>
